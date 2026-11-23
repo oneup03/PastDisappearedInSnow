@@ -68,6 +68,19 @@ itself so far; any of them is worth checking by ear if an alarm is heard.
 Tracks marked as matching another tune by ear or by pitch but not sample for sample (haze, C7,
 C12 c, E, Z11) were checked and are different performances, so they can't be used to clean.
 
+## Music in the player's turn
+
+Between the looping tracks, and wherever a `keep` range plays the recording as it is, the
+recording's typing and beeps are the game's own while a scene plays out. In the player's turn
+they aren't: the game plays the player's own sounds then, so what the recording has there is the
+original player's, or a double of ours. Each part's practice session at the start is all of this.
+
+Those stretches are listed in the cue files (`filter =`), and the game runs the one-take filter
+over them, once, beside the loops. Wherever anyone speaks, the recording stays as it is.
+`tools/analysis/filter_stretches.py` finds them: where linear play reads the recording, during
+the player's turn (from a run with `PVS_TRACE_TURNS=1`), less wherever faster-whisper hears
+speech.
+
 ## Soundtrack versions
 
 `data/soundtrack/tracks.toml` maps Utsugi Detective Agency, Memories and Tension to the loops

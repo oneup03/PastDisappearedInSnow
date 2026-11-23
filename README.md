@@ -40,7 +40,8 @@ you want the audio.
   into the music. Where a track repeats, playback pieces together a clean pass from every
   take in every recording, so have all three recordings if you can. Where a track plays only
   once, any part of it that repeats within itself stands in, and the rest is filtered as far as
-  possible without harming the music. Either way you may still hear some bleed through, mostly
+  possible without harming the music. Music that plays while it's your turn, outside those
+  tracks, is filtered the same way. Either way you may still hear some bleed through, mostly
   faint beeps and typing.
   [docs/AUDIO_STATUS.md](docs/AUDIO_STATUS.md) lists where each track stands.
 - **Voices stay as broadcast.** Dialogue is never cut, and on tracks that repeat it plays as
@@ -71,8 +72,9 @@ broadcast. They're optional. They're known by size, because the names of two are
 
 Put them in `inputs/`. At launch the audio is copied out of them
 as it is, with no re-encoding, and they can be deleted after that. A background task then
-renders a cleaned copy of each looping track into `audio/loops/`, once. That takes about ten
-minutes and up to about a gigabyte of memory, and you can play meanwhile: each track uses its
+renders a cleaned copy of each looping track, and of the music that plays in your turn
+between them, into `audio/loops/`, once. That takes about fifteen minutes, up to about a
+gigabyte of memory and about 800 MB of disk, and you can play meanwhile: each track uses its
 cleaned copy as soon as it's ready.
 
 Optionally, a few tunes behind the investigations are ones the composer, Kenji Yamamoto,

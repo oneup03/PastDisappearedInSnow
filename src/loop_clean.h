@@ -44,3 +44,7 @@ bool CleanCopies(const CleanPlan *plan, float *audio, long samples, int rate, co
 
 /* The filter and then the long sounds, all the way round the loop. False if it gave up. */
 bool CleanFilter(const CleanPlan *plan, float *audio, long samples, int rate, bool (*stopping)(void));
+
+/* The same over a stretch that plays once, from end to end. Nothing goes round, so the stretch
+ * should have a second or two of the recording either side of what's kept. */
+bool CleanStretch(const CleanPlan *plan, float *audio, long samples, int rate, bool (*stopping)(void));

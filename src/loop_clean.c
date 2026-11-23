@@ -1358,10 +1358,11 @@ done:
 
 typedef bool (*Piece)(const CleanPlan *plan, const float *x, long count, int rate, float *y);
 
-/* In pieces of a minute that overlap and crossfade, to keep memory down, with a little of the
- * loop's other end either side so it goes round without a seam. */
-static bool RoundTheLoop(Piece piece, const CleanPlan *plan, float *audio, long samples, int rate, bool (*stopping)(void)) {
-    const long context = samples < 2L * rate ? samples : 2L * rate;
+/* In pieces of a minute that overlap and crossfade, to keep memory down. Round a loop, with a
+ * little of its other end either side so it goes round without a seam. */
+static bool InPieces(Piece piece, const CleanPlan *plan, float *audio, long samples, int rate, bool round,
+                     bool (*stopping)(void)) {
+    const long context = !round ? 0 : samples < 2L * rate ? samples : 2L * rate;
     const long total = samples + 2 * context, chunk = 60L * rate, overlap = 4L * rate;
     float *ext = (float *)malloc(sizeof(float) * (size_t)(total * CHANNELS));
     float *sum = (float *)calloc((size_t)(total * CHANNELS), sizeof(float));
@@ -1415,12 +1416,20 @@ done:
     return ok;
 }
 
-bool CleanFilter(const CleanPlan *plan, float *audio, long samples, int rate, bool (*stopping)(void)) {
+static bool FilterAll(const CleanPlan *plan, float *audio, long samples, int rate, bool round, bool (*stopping)(void)) {
     if (!plan->sounds || (rate * 1024) % TOOL_RATE || samples < 2)
         return true;
-    if (plan->filter && plan->sounds->count && !RoundTheLoop(FilterPiece, plan, audio, samples, rate, stopping))
+    if (plan->filter && plan->sounds->count && !InPieces(FilterPiece, plan, audio, samples, rate, round, stopping))
         return false;
     if (plan->long_sounds && plan->sounds->long_count)
-        return RoundTheLoop(LongPiece, plan, audio, samples, rate, stopping);
+        return InPieces(LongPiece, plan, audio, samples, rate, round, stopping);
     return true;
+}
+
+bool CleanFilter(const CleanPlan *plan, float *audio, long samples, int rate, bool (*stopping)(void)) {
+    return FilterAll(plan, audio, samples, rate, true, stopping);
+}
+
+bool CleanStretch(const CleanPlan *plan, float *audio, long samples, int rate, bool (*stopping)(void)) {
+    return FilterAll(plan, audio, samples, rate, false, stopping);
 }

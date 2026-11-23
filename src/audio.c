@@ -15,10 +15,16 @@
  * A background thread then makes each loop cleaner still (src/loop_render.c) and keeps the
  * result beside the recordings. Once a loop's is ready, it's what plays. Until then, or if
  * a recording it needs is missing, the takes do.
+ *
+ * Elsewhere the recording plays as it is, which is right wherever its sounds are the game's own.
+ * In the player's turn the game plays their sounds itself, so the cue file names the stretches
+ * of music there (`filter =`), and the same thread takes the original player's sounds off them
+ * (src/loop_clean.c). Those are long, so they stay on disk and play from there.
  */
 #include "audio.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +50,7 @@ enum {
     MAX_MAP_SEGMENTS = 16,
     MAX_LOOPS = 32,
     MAX_KEPT = 128,
+    MAX_FILTERED = 256,
     EVENT_RUNNING = 0xFF,
     CLOCK_MINUTE_ROLLED = 0x40,
     BROADCAST_HOUR = 18,
@@ -56,6 +63,10 @@ static const double kNudgeSeconds = 0.03;
 static const float kNudgeRatio = 0.005f;
 static const double kFramesPerSecond = 60.0988;
 static const float kFadeStep = 1.0f / 15.0f;
+static const double kFilteredPiece = 30.0;   /* seconds at most in each render, so the first is soon ready */
+static const double kFilteredMargin = 2.0;   /* of the recording either side, for the filter to judge by */
+static const double kFilteredEdge = 0.02;    /* to cross from the recording as it is, and back */
+static const double kRecheckSeconds = 1.0;   /* while a filtered stretch is still being rendered */
 
 /* Part of the broadcast clock: clock = rate * media + offset, from this clock time on. */
 typedef struct MapSegment {
@@ -95,6 +106,15 @@ typedef struct Kept {
     double from, to;
 } Kept;
 
+/* Part of a stretch of music in the player's turn, where the recording plays as it is: what plays
+ * once it's rendered with the original player's sounds taken off. Times are recording seconds. */
+typedef struct Filtered {
+    double from, to;
+    bool opens, closes;   /* the first and last piece of their stretch, which cross from the recording */
+    long first, samples;  /* the same, in samples, once the recording's rate is known */
+    SDL_AtomicInt ready;  /* its render is on disk */
+} Filtered;
+
 typedef struct AudioPart {
     bool loaded, missing;
     Recording recording;
@@ -104,6 +124,8 @@ typedef struct AudioPart {
     int loop_count;
     Kept kept[MAX_KEPT];
     int kept_count;
+    Filtered filtered[MAX_FILTERED];  /* in time order */
+    int filtered_count;
     double stop_at;   /* from here on the recording has nothing the game should play */
     double live_from; /* from here on it has none of the game's own sounds in it */
 } AudioPart;
@@ -128,6 +150,12 @@ static long g_block_samples;  /* left to play before the next look at the cue da
 static float g_read_gain[CHANNELS] = {1.0f, 1.0f};
 static const int16 *g_rendered;  /* when a loop's clean pass is what's playing */
 static long g_rendered_at, g_rendered_length;
+static Filtered *g_filtered;     /* or a filtered stretch, read from its file */
+static long g_filtered_at;
+static FILE *g_filtered_file;
+static const Filtered *g_filtered_open;  /* which one that file is */
+static long g_filtered_position;         /* and where in it the next read is */
+static int g_first_to_render;
 static float g_gain = 1.0f;
 static float g_soundtrack;   /* how far a soundtrack version has faded in over this */
 static SDL_Thread *g_render_thread;
@@ -247,6 +275,18 @@ static void ReadPass(Loop *loop, const char *text) {
     loop->passes[loop->pass_count++] = (RenderPass){&g_parts[part].recording, {gain[0], gain[1]}, segments, count};
 }
 
+/* "filter = <from> <to>": in pieces of equal length, none longer than kFilteredPiece. */
+static void AddFiltered(AudioPart *p, double from, double to) {
+    int pieces = (int)ceil((to - from) / kFilteredPiece - 1e-9);
+    for (int i = 0; i < pieces && p->filtered_count < MAX_FILTERED; i++) {
+        Filtered *f = &p->filtered[p->filtered_count++];
+        f->from = from + (to - from) * i / pieces;
+        f->to = i + 1 == pieces ? to : from + (to - from) * (i + 1) / pieces;
+        f->opens = i == 0;
+        f->closes = i + 1 == pieces;
+    }
+}
+
 static bool ReadCues(int part, AudioPart *p) {
     char leaf[64], path[1200], line[8192];
     snprintf(leaf, sizeof(leaf), "data/cues/%s.toml", kPartKeys[part]);
@@ -304,6 +344,8 @@ static bool ReadCues(int part, AudioPart *p) {
             loop->takes[loop->take_count++] = (Take){n[0], n[1], n[2], PartOfKey(key), {gain[0], gain[1]}};
         } else if ((at = After(line, "keep = ")) && ReadNumbers(at, n, 2, NULL) == 2 && p->kept_count < MAX_KEPT) {
             p->kept[p->kept_count++] = (Kept){n[0], n[1]};
+        } else if ((at = After(line, "filter = ")) && ReadNumbers(at, n, 2, NULL) == 2 && n[1] > n[0]) {
+            AddFiltered(p, n[0], n[1]);
         }
     }
     fclose(f);
@@ -364,6 +406,11 @@ static bool LoadPart(int part) {
         p->loops[i].opening_ends = OpeningEnds(p, &p->loops[i]);
         p->loops[i].closing_starts = ClosingStarts(p, &p->loops[i]);
     }
+    for (int i = 0; i < p->filtered_count; i++) {
+        Filtered *f = &p->filtered[i];
+        f->first = lround(f->from * p->recording.sample_rate);
+        f->samples = lround(f->to * p->recording.sample_rate) - f->first;
+    }
     p->missing = false;
     p->loaded = true;
     fprintf(stderr, "[audio] %s: %d frames at %d Hz\n", kPartKeys[part], p->recording.frame_count, p->recording.sample_rate);
@@ -418,6 +465,34 @@ static double CleanedUntil(const AudioPart *p, double logical) {
     return until;
 }
 
+/* The recording as it is from a logical time, or its filtered render where there's one ready.
+ * Holds no longer than either lasts. A stretch still being rendered is looked at again soon. */
+static double Recorded(const AudioPart *p, double logical, double *hold_for) {
+    const int rate = p->recording.sample_rate;
+    const long at = lround(logical * rate);
+    for (int i = 0; i < p->filtered_count; i++) {
+        Filtered *f = (Filtered *)&p->filtered[i];
+        if (at >= f->first + f->samples)
+            continue;
+        if (at < f->first) {
+            if ((double)(f->first - at) / rate < *hold_for)
+                *hold_for = (double)(f->first - at) / rate;
+            break;
+        }
+        double left = (double)(f->first + f->samples - at) / rate;
+        if (SDL_GetAtomicInt(&f->ready)) {
+            g_filtered = f;
+            g_filtered_at = at - f->first;
+        } else if (kRecheckSeconds < left) {
+            left = kRecheckSeconds;
+        }
+        if (left < *hold_for)
+            *hold_for = left;
+        break;
+    }
+    return logical;
+}
+
 /* Where to read for a logical time, and how long that holds before looking again. Takes
  * are cut at particular samples, so this has to land on them exactly. Holding keeps to the
  * music: a voice over one pass of it is only for the first time through. */
@@ -429,11 +504,12 @@ static double PhysicalMedia(const AudioPart *p, double logical, const Loop *hold
     *from = p;
     g_read_gain[0] = g_read_gain[1] = 1.0f;
     g_rendered = NULL;
+    g_filtered = NULL;
     const double cleaned_until = holding ? -1 : CleanedUntil(p, logical + half_sample);
     for (int i = 0; i < p->kept_count && !holding && cleaned_until < 0; i++) {
         if (logical + half_sample >= p->kept[i].from && logical + half_sample < p->kept[i].to) {
             *hold_for = p->kept[i].to - logical;
-            return logical;
+            return Recorded(p, logical, hold_for);
         }
     }
     /* A hold less than a period into its loop goes back to before the loop starts. */
@@ -443,7 +519,7 @@ static double PhysicalMedia(const AudioPart *p, double logical, const Loop *hold
             if (p->loops[i].start > logical && p->loops[i].start - logical < *hold_for)
                 *hold_for = p->loops[i].start - logical;
         }
-        return logical;
+        return Recorded(p, logical, hold_for);
     }
     double phase = fmod(logical - loop->start + half_sample, loop->period);
     phase = (phase < 0 ? phase + loop->period : phase) - half_sample;
@@ -491,6 +567,7 @@ static void Reposition(const AudioPart *p, double logical) {
     g_block_samples = 0;
     g_positioned = true;
     g_rendered = NULL;
+    g_filtered = NULL;
     ReaderReset(&g_reader);
 }
 
@@ -500,6 +577,12 @@ static double QueuedSeconds(const AudioPart *p) {
 
 /* Where the audio that's playing right now has reached. */
 static double PlayingMedia(const AudioPart *p) { return g_logical - QueuedSeconds(p); }
+
+/* A render on disk starts with this. */
+typedef struct RenderedHeader {
+    char magic[4];
+    uint32 key, samples, rate;
+} RenderedHeader;
 
 /* Development aid: PVS_TRACE_PCM=<file> keeps a copy of everything sent to the stream. */
 static void TracePcm(const int16 *pcm, int samples) {
@@ -514,6 +597,44 @@ static void TracePcm(const int16 *pcm, int samples) {
         fwrite(pcm, sizeof(int16) * CHANNELS, (size_t)samples, f);
         fflush(f);
     }
+}
+
+static void FilteredPath(int part, int index, char *path, size_t size) {
+    snprintf(path, size, "%s/loops/%s_f%d.pcm", g_audio_dir, kPartKeys[part], index);
+}
+
+static void CloseFiltered(void) {
+    if (g_filtered_file)
+        fclose(g_filtered_file);
+    g_filtered_file = NULL;
+    g_filtered_open = NULL;
+}
+
+/* `count` samples of a filtered stretch's render, from `at` samples in. */
+static bool ReadFiltered(const AudioPart *p, const Filtered *f, long at, int16 *out, int count) {
+    if (g_filtered_open != f) {
+        CloseFiltered();
+        char path[1200];
+        FilteredPath((int)(p - g_parts), (int)(f - p->filtered), path, sizeof(path));
+        g_filtered_file = fopen(path, "rb");
+        if (!g_filtered_file)
+            return false;
+        g_filtered_open = f;
+        g_filtered_position = -1;
+    }
+    if (g_filtered_position != at) {
+        long offset = (long)sizeof(RenderedHeader) + at * (long)(CHANNELS * sizeof(int16));
+        if (fseek(g_filtered_file, offset, SEEK_SET) != 0) {
+            CloseFiltered();
+            return false;
+        }
+    }
+    if (fread(out, sizeof(int16) * CHANNELS, (size_t)count, g_filtered_file) != (size_t)count) {
+        CloseFiltered();
+        return false;
+    }
+    g_filtered_position = at + count;
+    return true;
 }
 
 /* Decode until there's enough queued. While the clock is held, logical time goes back a
@@ -531,7 +652,7 @@ static void FillQueue(const AudioPart *p, const Loop *hold_loop, double hold_at)
             double physical = PhysicalMedia(p, g_logical, hold_loop, &from, &hold_for);
             if (hold_loop && g_logical + hold_for > hold_at)
                 hold_for = hold_at - g_logical;
-            if (!g_rendered)
+            if (!g_rendered && !g_filtered)
                 ReaderSeek(&g_reader, &from->recording, rate, physical);
             g_block_samples = lround(hold_for * rate);
             if (g_block_samples < 1)
@@ -548,6 +669,23 @@ static void FillQueue(const AudioPart *p, const Loop *hold_loop, double hold_at)
             take = g_block_samples < RENDERED_BLOCK_SAMPLES ? (int)g_block_samples : RENDERED_BLOCK_SAMPLES;
             out = g_rendered + g_rendered_at * CHANNELS;
             g_rendered_at += take;
+        } else if (g_filtered) {
+            static int16 pcm[RENDERED_BLOCK_SAMPLES * CHANNELS];
+            long left = g_filtered->samples - g_filtered_at;
+            if (left < g_block_samples)
+                g_block_samples = left > 0 ? left : 0;
+            if (g_block_samples <= 0)
+                continue;
+            take = g_block_samples < RENDERED_BLOCK_SAMPLES ? (int)g_block_samples : RENDERED_BLOCK_SAMPLES;
+            if (!ReadFiltered(p, g_filtered, g_filtered_at, pcm, take)) {
+                /* Gone from the disk: the recording as it is will do. */
+                SDL_SetAtomicInt(&g_filtered->ready, 0);
+                g_filtered = NULL;
+                g_block_samples = 0;
+                continue;
+            }
+            out = pcm;
+            g_filtered_at += take;
         } else {
             int16 *pcm;
             take = ReaderRead(&g_reader, &pcm, g_block_samples < READER_READY_SAMPLES ? (int)g_block_samples : READER_READY_SAMPLES);
@@ -570,15 +708,22 @@ static void FillQueue(const AudioPart *p, const Loop *hold_loop, double hold_at)
 
 /* ---- the background render -------------------------------------------------------- */
 
-typedef struct RenderedHeader {
-    char magic[4];
-    uint32 key, samples, rate;
-} RenderedHeader;
-
 static uint32 HashBytes(uint32 hash, const void *bytes, size_t size) {
     const uint8 *at = (const uint8 *)bytes;
     for (size_t i = 0; i < size; i++)
         hash = (hash ^ at[i]) * 16777619u;
+    return hash;
+}
+
+static uint32 HashSounds(uint32 hash, const CleanSounds *set) {
+    for (int i = 0; set && i < set->count + set->long_count; i++) {
+        const CleanSound *sound = i < set->count ? &set->sounds[i] : &set->longs[i - set->count];
+        hash = HashBytes(hash, sound->name, strlen(sound->name));
+        hash = HashBytes(hash, &sound->core, sizeof(sound->core));
+        hash = HashBytes(hash, &sound->typing, sizeof(sound->typing));
+        hash = HashBytes(hash, sound->hz, sizeof(float) * (size_t)sound->count);
+        hash = HashBytes(hash, sound->db, sizeof(float) * (size_t)sound->count);
+    }
     return hash;
 }
 
@@ -618,17 +763,8 @@ static uint32 LoopKey(const AudioPart *p, const Loop *loop) {
         hash = HashBytes(hash, &clean->long_sounds, sizeof(clean->long_sounds));
         hash = HashBytes(hash, clean->copies, sizeof(double) * (size_t)clean->copy_count);
         hash = HashBytes(hash, clean->bars, sizeof(double) * (size_t)clean->bar_count);
-        const CleanSounds *set = clean->sounds;
-        if ((clean->filter || clean->long_sounds) && set) {
-            for (int i = 0; i < set->count + set->long_count; i++) {
-                const CleanSound *sound = i < set->count ? &set->sounds[i] : &set->longs[i - set->count];
-                hash = HashBytes(hash, sound->name, strlen(sound->name));
-                hash = HashBytes(hash, &sound->core, sizeof(sound->core));
-                hash = HashBytes(hash, &sound->typing, sizeof(sound->typing));
-                hash = HashBytes(hash, sound->hz, sizeof(float) * (size_t)sound->count);
-                hash = HashBytes(hash, sound->db, sizeof(float) * (size_t)sound->count);
-            }
-        }
+        if (clean->filter || clean->long_sounds)
+            hash = HashSounds(hash, clean->sounds);
     }
     for (int i = 0; i < loop->pass_count; i++) {
         const RenderPass *pass = &loop->passes[i];
@@ -639,14 +775,47 @@ static uint32 LoopKey(const AudioPart *p, const Loop *loop) {
     return hash;
 }
 
+static uint32 FilteredKey(const AudioPart *p, const Filtered *f) {
+    uint32 hash = 2166136261u;
+    const int version = RENDER_VERSION;
+    const double margin = kFilteredMargin, edge = kFilteredEdge;
+    const int64_t first = f->first, samples = f->samples;  /* the same size everywhere, unlike long */
+    hash = HashBytes(hash, "filter", 6);
+    hash = HashBytes(hash, &version, sizeof(version));
+    hash = HashBytes(hash, &p->recording.sample_rate, sizeof(int));
+    hash = HashBytes(hash, &p->recording.frame_count, sizeof(int));
+    hash = HashBytes(hash, &first, sizeof(first));
+    hash = HashBytes(hash, &samples, sizeof(samples));
+    hash = HashBytes(hash, &f->opens, sizeof(f->opens));
+    hash = HashBytes(hash, &f->closes, sizeof(f->closes));
+    hash = HashBytes(hash, &margin, sizeof(margin));
+    hash = HashBytes(hash, &edge, sizeof(edge));
+    return HashSounds(hash, &g_sounds[p - g_parts]);
+}
+
+static bool ReadHeader(FILE *f, uint32 key, long samples, int rate) {
+    RenderedHeader header;
+    return fread(&header, sizeof(header), 1, f) == 1 && memcmp(header.magic, "PVSL", 4) == 0 && header.key == key &&
+           header.samples == (uint32)samples && header.rate == (uint32)rate;
+}
+
+/* A filtered stretch's render is there and up to date. It isn't read until it plays. */
+static bool HaveFiltered(const char *path, uint32 key, long samples, int rate) {
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return false;
+    bool ok = ReadHeader(f, key, samples, rate) && fseek(f, 0, SEEK_END) == 0 &&
+              ftell(f) == (long)sizeof(RenderedHeader) + samples * (long)(CHANNELS * sizeof(int16));
+    fclose(f);
+    return ok;
+}
+
 static int16 *LoadRendered(const char *path, uint32 key, long samples, int rate) {
     FILE *f = fopen(path, "rb");
     if (!f)
         return NULL;
-    RenderedHeader header;
     int16 *pcm = NULL;
-    if (fread(&header, sizeof(header), 1, f) == 1 && memcmp(header.magic, "PVSL", 4) == 0 && header.key == key &&
-        header.samples == (uint32)samples && header.rate == (uint32)rate) {
+    if (ReadHeader(f, key, samples, rate)) {
         size_t size = (size_t)(samples * CHANNELS) * sizeof(int16);
         pcm = (int16 *)malloc(size);
         if (pcm && fread(pcm, 1, size, f) != size) {
@@ -701,47 +870,152 @@ static int16 *RenderLoop(const AudioPart *p, const Loop *loop, long samples) {
     return pcm;
 }
 
-/* Reads only what doesn't change once loaded, and hands each result over atomically. */
+/* A filtered stretch: the recording from a little before it to a little after, with the original
+ * player's sounds taken off, keeping only the stretch. Where the stretch starts and ends, rather
+ * than where it's only cut into pieces, it crosses from the recording as it is and back. */
+static int16 *RenderFiltered(const AudioPart *p, const Filtered *f) {
+    const int rate = p->recording.sample_rate;
+    const long margin = lround(kFilteredMargin * rate), edge = lround(kFilteredEdge * rate);
+    const long lead = f->first < margin ? f->first : margin, total = lead + f->samples + margin;
+    int16 *raw = (int16 *)malloc((size_t)(total * CHANNELS) * sizeof(int16));
+    float *audio = (float *)malloc((size_t)(total * CHANNELS) * sizeof(float));
+    Reader *reader = (Reader *)malloc(sizeof(Reader));
+    int16 *result = NULL;
+    if (!raw || !audio || !reader || f->samples <= 2 * edge)
+        goto done;
+    ReaderReset(reader);
+    ReaderSeek(reader, &p->recording, rate, (double)(f->first - lead) / rate);
+    for (long done = 0; done < total;) {
+        int16 *pcm;
+        int got = ReaderRead(reader, &pcm, total - done > READER_READY_SAMPLES ? READER_READY_SAMPLES : (int)(total - done));
+        if (!got) {
+            memset(raw + done * CHANNELS, 0, (size_t)((total - done) * CHANNELS) * sizeof(int16));
+            break;
+        }
+        memcpy(raw + done * CHANNELS, pcm, (size_t)(got * CHANNELS) * sizeof(int16));
+        done += got;
+    }
+    for (long n = 0; n < total * CHANNELS; n++)
+        audio[n] = raw[n] / 32768.0f;
+    CleanPlan plan = {.filter = true, .long_sounds = true, .sounds = &g_sounds[p - g_parts]};
+    if (!CleanStretch(&plan, audio, total, rate, RenderStopping))
+        goto done;
+    result = (int16 *)malloc((size_t)(f->samples * CHANNELS) * sizeof(int16));
+    for (long n = 0; result && n < f->samples; n++) {
+        float mix = 1.0f;
+        if (f->opens && n < edge)
+            mix = (float)n / (float)edge;
+        if (f->closes && f->samples - 1 - n < edge)
+            mix = fminf(mix, (float)(f->samples - 1 - n) / (float)edge);
+        for (int c = 0; c < CHANNELS; c++) {
+            const long at = (lead + n) * CHANNELS + c;
+            float value = (audio[at] * mix + raw[at] / 32768.0f * (1.0f - mix)) * 32768.0f;
+            result[n * CHANNELS + c] = (int16)lrintf(value > 32767.0f ? 32767.0f : value < -32768.0f ? -32768.0f : value);
+        }
+    }
+done:
+    free(raw);
+    free(audio);
+    free(reader);
+    return result;
+}
+
+static bool RendersLoop(const Loop *loop) { return loop->take_count && (loop->pass_count >= 2 || loop->fade > 0); }
+
+static void LoopPath(int part, int index, char *path, size_t size) {
+    snprintf(path, size, "%s/loops/%s_%d.pcm", g_audio_dir, kPartKeys[part], index);
+}
+
+/* A loop's render from the disk, or else made now if `make`. True once it's in place. */
+static bool PrepareLoop(int part, int index, bool make) {
+    const AudioPart *p = &g_parts[part];
+    Loop *loop = (Loop *)&p->loops[index];
+    if (SDL_GetAtomicPointer((void **)&loop->rendered))
+        return true;
+    const int rate = p->recording.sample_rate;
+    const long samples = lround(loop->period * rate);
+    const uint32 key = LoopKey(p, loop);
+    char path[1200];
+    LoopPath(part, index, path, sizeof(path));
+    int16 *pcm = LoadRendered(path, key, samples, rate);
+    if (!pcm && make) {
+        Uint64 began = SDL_GetTicks();
+        pcm = RenderLoop(p, loop, samples);
+        if (pcm) {
+            SaveRendered(path, pcm, key, samples, rate);
+            fprintf(stderr, "[audio] rendered %s loop %d in %.1f s\n", kPartKeys[part], index, (SDL_GetTicks() - began) / 1000.0);
+        }
+    }
+    if (pcm)
+        SDL_SetAtomicPointer(&loop->rendered, pcm);
+    return pcm != NULL;
+}
+
+/* The same for a filtered stretch, which stays on the disk. */
+static bool PrepareFiltered(int part, int index, bool make) {
+    AudioPart *p = &g_parts[part];
+    Filtered *f = &p->filtered[index];
+    if (SDL_GetAtomicInt(&f->ready))
+        return true;
+    const int rate = p->recording.sample_rate;
+    const uint32 key = FilteredKey(p, f);
+    char path[1200];
+    FilteredPath(part, index, path, sizeof(path));
+    bool have = HaveFiltered(path, key, f->samples, rate);
+    if (!have && make) {
+        Uint64 began = SDL_GetTicks();
+        int16 *pcm = RenderFiltered(p, f);
+        if (pcm) {
+            SaveRendered(path, pcm, key, f->samples, rate);
+            free(pcm);
+            have = HaveFiltered(path, key, f->samples, rate);
+            fprintf(stderr, "[audio] filtered %s %.1f-%.1f in %.1f s\n", kPartKeys[part], f->from, f->to,
+                    (SDL_GetTicks() - began) / 1000.0);
+        }
+    }
+    if (have)
+        SDL_SetAtomicInt(&f->ready, 1);
+    return have;
+}
+
+/* Reads only what doesn't change once loaded, and hands each result over atomically. First
+ * whatever's on the disk already, then the rest, from the part being played, in the order
+ * they're heard. */
 static int SDLCALL RenderThread(void *unused) {
     (void)unused;
     SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
     char folder[1100];
     snprintf(folder, sizeof(folder), "%s/loops", g_audio_dir);
     SDL_CreateDirectory(folder);
-    for (int part = 0; part < PART_COUNT; part++) {
-        AudioPart *p = &g_parts[part];
-        if (!p->loaded)
-            continue;
-        for (int i = 0; i < p->loop_count && !RenderStopping(); i++) {
-            Loop *loop = &p->loops[i];
-            if (!loop->take_count || (loop->pass_count < 2 && loop->fade <= 0))
+    for (int make = 0; make < 2; make++) {
+        for (int step = 0; step < PART_COUNT; step++) {
+            const int part = (g_first_to_render + step) % PART_COUNT;
+            const AudioPart *p = &g_parts[part];
+            if (!p->loaded)
                 continue;
-            int rate = p->recording.sample_rate;
-            long samples = lround(loop->period * rate);
-            uint32 key = LoopKey(p, loop);
-            char path[1200];
-            snprintf(path, sizeof(path), "%s/%s_%d.pcm", folder, kPartKeys[part], i);
-            int16 *pcm = LoadRendered(path, key, samples, rate);
-            if (!pcm) {
-                Uint64 began = SDL_GetTicks();
-                pcm = RenderLoop(p, loop, samples);
-                if (pcm) {
-                    SaveRendered(path, pcm, key, samples, rate);
-                    fprintf(stderr, "[audio] rendered %s loop %d in %.1f s\n", kPartKeys[part], i, (SDL_GetTicks() - began) / 1000.0);
-                }
+            int loop = 0, filtered = 0;
+            while (!RenderStopping()) {
+                while (loop < p->loop_count && !RendersLoop(&p->loops[loop]))
+                    loop++;
+                bool loops_left = loop < p->loop_count, filtered_left = filtered < p->filtered_count;
+                if (!loops_left && !filtered_left)
+                    break;
+                if (loops_left && (!filtered_left || p->loops[loop].start <= p->filtered[filtered].from))
+                    PrepareLoop(part, loop++, make);
+                else
+                    PrepareFiltered(part, filtered++, make);
             }
-            if (pcm)
-                SDL_SetAtomicPointer(&loop->rendered, pcm);
         }
     }
     return 0;
 }
 
-static void StartRendering(void) {
+static void StartRendering(int part) {
     static bool started;
     if (started)
         return;
     started = true;
+    g_first_to_render = part;
     for (int part = 0; part < PART_COUNT; part++)
         LoadPart(part);
     g_render_thread = SDL_CreateThread(RenderThread, "loop render", NULL);
@@ -765,6 +1039,21 @@ static void Silence(void) {
     g_positioned = false;
 }
 
+/* Development aid: PVS_TRACE_TURNS=1 prints each change between the player's turn, where their
+ * own sounds play live, and a scripted stretch, where the recording's sounds stand in for them. */
+static void TraceTurns(const uint8 *ram, int part, double clock, double media) {
+    static int enabled = -1, last = -1, last_part = -1;
+    if (enabled < 0)
+        enabled = getenv("PVS_TRACE_TURNS") != NULL;
+    if (!enabled)
+        return;
+    int players = !AudioRecordingCoversEffects(ram);
+    if (players != last || part != last_part)
+        fprintf(stderr, "[turns] %s clock %.2f media %.2f %s\n", kPartKeys[part], clock, media, players ? "player" : "scripted");
+    last = players;
+    last_part = part;
+}
+
 void AudioOnFrame(const uint8 *ram, int part, bool clock_held, bool turbo) {
     if (!g_use_recording || !LoadPart(part)) {
         SoundtrackStop();
@@ -777,7 +1066,7 @@ void AudioOnFrame(const uint8 *ram, int part, bool clock_held, bool turbo) {
     const AudioPart *p = &g_parts[part];
     if (!OpenStream(p->recording.sample_rate))
         return;
-    StartRendering();
+    StartRendering(part);
     if (part != g_current_part) {
         g_current_part = part;
         g_positioned = false;
@@ -787,6 +1076,8 @@ void AudioOnFrame(const uint8 *ram, int part, bool clock_held, bool turbo) {
     /* A minute is 3606 frames, so counting frames keeps this smooth across each minute. */
     double clock = (ram[WRAM_MINUTE] * FRAMES_PER_MINUTE + ram[WRAM_SECOND] * 60 + ram[WRAM_FRAME]) / kFramesPerSecond;
     double media = ClockToMedia(p, clock);
+    if (started)
+        TraceTurns(ram, part, clock, media);
     if (!started || turbo || media < 0) {
         SoundtrackStop();
         g_soundtrack = 0;
@@ -873,4 +1164,5 @@ void AudioShutdown(void) {
     if (g_stream)
         SDL_DestroyAudioStream(g_stream);
     g_stream = NULL;
+    CloseFiltered();
 }
