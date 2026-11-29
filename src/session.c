@@ -278,7 +278,18 @@ static void ApplyStart(void) {
     }
 }
 
+/* The BS-X BIOS turns FastROM on ($420D) as it starts up, and the packs leave it that way: each
+ * reads its own byte at $FF7C, which is $FF for "leave it as it is". Without the BIOS it would stay
+ * off, and code from ROM would cost slow-ROM time, so the game would drop frames wherever it's
+ * busy, such as the snow in Zenpen's opening, and fall behind the broadcast. A reset or a loaded
+ * state can't undo it, as the BIOS would set it again. */
+static void KeepFastRom(void) {
+    if (!g_memsel)
+        WriteReg(0x420D, 1);
+}
+
 void SessionBeforeFrame(void) {
+    KeepFastRom();
     OptionsBeforeFrame();
     ArtOnFrame();
     if (!g_start_checked) {
