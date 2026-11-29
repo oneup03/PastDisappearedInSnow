@@ -97,6 +97,42 @@ It doesn't contain the game: it builds the game on your computer, from your own 
 
 From then on, run the copy in `build/`. A Linux pack needs glibc 2.35 or newer.
 
+### Controls
+
+The hand on screen follows the mouse. A gamepad's face buttons work by position, as on a
+Super Famicom pad, so the right-hand button is A.
+
+| Button | Keyboard | Gamepad | Mouse |
+|---|---|---|---|
+| A | X | Right face button (B on an Xbox pad) | Left click |
+| B | Z | Bottom face button (Xbox A) | Right click |
+| X | S | Top face button (Xbox Y) | |
+| Y | A | Left face button (Xbox X) | |
+| L, R | C, V | Shoulder buttons | |
+| START | Enter | Start (Menu) | |
+| SELECT | Right Shift | Back (View) | Middle click |
+| Directions | Arrow keys | D-pad | |
+
+SELECT moves on when Unlimited Time has stopped the clock, and START leaves the screen at
+the end of a part.
+
+| Key | Does |
+|---|---|
+| F1 to F10 | Load from save slot 1 to 10 |
+| Shift+F1 to Shift+F10 | Save to slot 1 to 10 |
+| F11 | Save states, with pictures |
+| F12 | Rewind |
+| Tab, held | Fast forward |
+| P | Pause (Shift+P pauses without dimming) |
+| Alt+Enter | Full screen |
+| Ctrl+Up, Ctrl+Down | Bigger or smaller window |
+| Keypad + and - | Volume |
+| Ctrl+R | Reset |
+| F | Show the frame rate |
+
+To change them, edit `keybinds.ini` (the keyboard's buttons) or `config.ini` (`[KeyMap]` for the
+keys above, `[GamepadMap]` for the pad) beside the program, then restart it.
+
 ## Building on Linux
 
 You need Python 3, Rust, CMake, Ninja and a C compiler.
