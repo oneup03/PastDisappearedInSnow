@@ -165,11 +165,14 @@ def voice_places(audio):
     return places
 
 
+def uncovered(spans, done):
+    """What of the stretches hasn't been done yet, so a stretch that moves a little isn't done again."""
+    return [(c, d) for c, d in subtract(spans, merged([tuple(s) for s in done], 0.0)) if d - c > 0.05]
+
+
 def detect(part, spans, record, save):
     """The voice detector over each stretch: quick, so it goes everywhere."""
-    for a, b in spans:
-        if [round(a, 2), round(b, 2)] in record["detected"]:
-            continue
+    for a, b in uncovered(spans, record["detected"]):
         start = max(a - LISTEN_PAD, 0.0)
         places = voice_places(decode(part, start, b + LISTEN_PAD - start))
         record["voices"].extend(dict(start=round(start + c, 2), end=round(start + d, 2), sure=round(sure, 3)) for c, d, sure in places)
@@ -180,9 +183,7 @@ def detect(part, spans, record, save):
 def listen(part, spans, model, record, save):
     """What faster-whisper hears wherever the detector found a place a voice might be, in
     recording seconds. Each stretch is saved as it's done, so a run that stops can carry on."""
-    for a, b in spans:
-        if [round(a, 2), round(b, 2)] in record["heard"]:
-            continue
+    for a, b in uncovered(spans, record["heard"]):
         places = [v for v in record["voices"] if v["end"] > a - LISTEN_PAD and v["start"] < b + LISTEN_PAD]
         found = []
         for v in places:
@@ -259,7 +260,7 @@ def main():
         record = heard.setdefault(part, {})
         for key in ("detected", "voices", "heard", "segments"):
             record.setdefault(key, [])
-        undone = [(a, b) for a, b in candidates if [round(a, 2), round(b, 2)] not in record["heard"]]
+        undone = uncovered(candidates, record["heard"])
         if undone and args.no_listen:
             sys.exit(f"{part}: {len(undone)} stretches not listened to yet")
         detect(part, candidates, record, save)

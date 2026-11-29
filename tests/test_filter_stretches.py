@@ -55,6 +55,10 @@ class Spans(unittest.TestCase):
     def test_merged_joins_what_nearly_touches(self):
         self.assertEqual(fs.merged([(5, 6), (0, 2), (2.01, 3)]), [(0, 3), (5, 6)])
 
+    def test_only_what_moved_is_done_again(self):
+        done = [[0.0, 10.0], [20.0, 30.0]]
+        self.assertEqual(fs.uncovered([(0.02, 10.03), (18.0, 30.0)], done), [(18.0, 20.0)])
+
 
 class Voices(unittest.TestCase):
     @staticmethod
