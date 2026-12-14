@@ -3,8 +3,8 @@
 	url = https://github.com/RetroPortingToolKit/snesrecomp
 [submodule "recomp-ui"]
 	path = recomp-ui
-	url = https://github.com/mstan/recomp-ui.git
-	branch = master
+	url = https://github.com/oneup03/recomp-ui.git
+	branch = flat-gamepad-nav
 [submodule "minimp3"]
 	path = minimp3
 	url = https://github.com/lieff/minimp3.git

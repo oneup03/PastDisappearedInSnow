@@ -10,6 +10,7 @@
 
 #include "config.h"
 #include "display_aspect.h"
+#include "host_paths.h"
 #include "mod_runtime.h"
 #include "mouse.h"
 #include "options.h"
@@ -29,7 +30,6 @@ enum {
     LAUNCHER_REWIND_INTERVAL = 15,
 };
 
-static bool g_integer_scale;
 
 /* The launcher always shows assets/img/boxart.tga, so put the chosen language's art there for
  * next time. Options are only readable once the game is running. */
@@ -104,7 +104,86 @@ static void DescribeFiles(void) {
     }
 }
 
+/* The host's stock [GamepadMap] gives the pad's buttons to all twelve of the SNES's, but this
+ * game never reads X, Y or SELECT. So once, while the file still has the stock layout, the pad
+ * gets the host's commands instead: View for save states (where X saves and A loads), Y for the
+ * game's menu, the left trigger for rewind and the right for fast forward while it's held. The
+ * left face button becomes X, so the save-state browser can still save. A layout anyone has
+ * changed is left alone, and so is one this has already written. */
+static const char kStockControls[] = "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,B,A,Y,X,Lb,Rb";
+static const char kLayoutMark[] = "# BS Tantei Club's pad layout";
+
+static bool IsStockControls(const char *line) {
+    const char *at = strchr(line, '=');
+    if (!at)
+        return false;
+    char packed[128];
+    size_t n = 0;
+    for (at++; *at && *at != '\n' && *at != '\r' && n + 1 < sizeof(packed); at++) {
+        if (*at != ' ' && *at != '\t')
+            packed[n++] = *at;
+    }
+    packed[n] = 0;
+    return strcmp(packed, kStockControls) == 0;
+}
+
+static void UseOurPadLayout(void) {
+    char path[1024];
+    if (!snesrecomp_exe_dir_path("config.ini", path, sizeof(path)))
+        return;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *text = size > 0 ? (char *)malloc((size_t)size + 1) : NULL;
+    if (!text || fread(text, 1, (size_t)size, f) != (size_t)size) {
+        fclose(f);
+        free(text);
+        return;
+    }
+    fclose(f);
+    text[size] = 0;
+    char *section = strstr(text, "[GamepadMap]");
+    char *controls = section ? strstr(section, "\nControls =") : NULL;
+    if (strstr(text, kLayoutMark) || !controls || !IsStockControls(controls + 1)) {
+        free(text);
+        return;
+    }
+    char *after = strchr(controls + 1, '\n');
+    char *p2 = strstr(section, "\nControlsP2 =");
+    if (p2 && IsStockControls(p2 + 1) && after && p2 == after) {
+        char *p2_end = strchr(p2 + 1, '\n');
+        after = p2_end ? p2_end : p2 + strlen(p2);
+    }
+    FILE *out = fopen(path, "wb");
+    if (!out) {
+        free(text);
+        return;
+    }
+    fwrite(text, 1, (size_t)(controls + 1 - text), out);
+    fprintf(out, "%s: the game never reads X, Y or SELECT, so those buttons open save states\n"
+                 "# (View; X saves there, A loads), the game's menu (Y), rewind (left trigger) and fast\n"
+                 "# forward (right trigger, held). START also moves on in Unlimited Time.\n"
+                 "Controls =   DpadUp, DpadDown, DpadLeft, DpadRight, , Start, B, A, X, , Lb, Rb\n"
+                 "ControlsP2 = DpadUp, DpadDown, DpadLeft, DpadRight, , Start, B, A, X, , Lb, Rb\n"
+                 "SaveStateMenu = Back\n"
+                 "OpenLauncher = Y\n"
+                 "Rewind = L2\n"
+                 "Turbo = R2", kLayoutMark);
+    if (after)
+        fputs(after, out);
+    else
+        fputs("\n", out);
+    fclose(out);
+    free(text);
+    ConfigReloadGamepadMap(path);
+    fprintf(stderr, "[options] pad layout: View save states, Y menu, triggers rewind and fast forward\n");
+}
+
 void OptionsAfterConfig(void) {
+    UseOurPadLayout();
     DescribeFiles();
     fprintf(stderr, "[files] %s\n", g_options_region);
     /* These values mean nobody has chosen otherwise. */
@@ -169,20 +248,16 @@ static void ApplyPacingOption(void) {
         PacingSetMode(strcmp(mode, "unlimited") == 0 ? PACING_UNLIMITED : PACING_REAL_TIME);
 }
 
-static void EnableIntegerScale(void) { g_integer_scale = true; }
-
 /* The language and audio source are read straight from their options when a part's image loads. */
 static void NoAction(void) {}
 
 static void ResetOptions(void) {
     PacingSetMode(PACING_REAL_TIME);
-    g_integer_scale = false;
 }
 
 SNES_MOD_CONSTRUCTOR(RegisterOptions) {
     snes_mod_register_reset_callback(ResetOptions);
     snes_mod_register_activation_plugin("pvs.pacing", ApplyPacingOption);
-    snes_mod_register_presentation_plugin("pvs.integer-scale", EnableIntegerScale);
     snes_mod_register_activation_plugin("pvs.start", ApplyStartOption);
     snes_mod_register_presentation_plugin("pvs.language", NoAction);
     snes_mod_register_presentation_plugin("pvs.audio", NoAction);
@@ -190,9 +265,5 @@ SNES_MOD_CONSTRUCTOR(RegisterOptions) {
 
 void OptionsComputeViewport(int frame_w, int frame_h, int drawable_w, int drawable_h,
                             SnesDisplayViewport *viewport) {
-    if (g_integer_scale && !g_config.ignore_aspect_ratio) {
-        SnesDisplayAspect_ComputeViewport(frame_w, frame_h, drawable_w, drawable_h,
-                                          (SnesDisplayAspect)g_config.display_aspect, false, true, viewport);
-    }
     MouseSetViewport(frame_w, frame_h, viewport);
 }

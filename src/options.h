@@ -23,6 +23,7 @@ const char *OptionsAudioSource(void);
 /* Which albums' versions of some investigation music to play: "recording" (none), "sfc" or "remaster". */
 const char *OptionsSoundtrack(void);
 
-/* SnesDesktopHostGame.compute_viewport: integer scaling, when chosen. */
+/* SnesDesktopHostGame.compute_viewport: the picture stays as the host places it; the mouse needs
+ * to know where that is. */
 void OptionsComputeViewport(int frame_w, int frame_h, int drawable_w, int drawable_h,
                             SnesDisplayViewport *viewport);

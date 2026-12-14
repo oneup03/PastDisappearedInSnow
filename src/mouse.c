@@ -22,7 +22,7 @@
 enum {
     PAD_A = 0x0080,
     PAD_B = 0x8000,
-    PAD_SELECT = 0x2000,
+    PAD_START = 0x1000,
     PAD_DIRECTIONS = 0x0F00,
     /* The pointer object's position, in the object the game keeps at direct page $0C. */
     OBJECT_POINTER_REG = 0x0C,
@@ -114,7 +114,7 @@ static void ReadSdl(void) {
     MoveTo((px - g_viewport.x) * g_frame_w / g_viewport.width,
            (py - g_viewport.y) * g_frame_h / g_viewport.height);
     g_buttons = ((state & SDL_BUTTON_LMASK) ? PAD_A : 0) | ((state & SDL_BUTTON_RMASK) ? PAD_B : 0) |
-                ((state & SDL_BUTTON_MMASK) ? PAD_SELECT : 0);
+                ((state & SDL_BUTTON_MMASK) ? PAD_START : 0);
 }
 
 /* The game draws its own, and the launcher's window shows it again by itself. */

@@ -26,6 +26,7 @@
  */
 
 #include "host_main.h"
+#include "desktop/sdl_compat.h"
 #include "game_rtl.h"
 #include "options.h"
 #include "session.h"
@@ -93,5 +94,9 @@ int main(int argc, char **argv)
         if (strcmp(argv[i], "--rom") == 0)
             SessionSetLaunchedRom(argv[i + 1]);
     }
+    /* The host sets this too, but only after the launcher has started SDL without it, so the
+     * launcher heard a gamepad only while its window had focus: on a Steam Deck, not until
+     * something had been clicked. */
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     return snesrecomp_desktop_main(&kGameHost, argc, argv);
 }

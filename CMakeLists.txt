@@ -124,21 +124,27 @@ snesrecomp_target_sdl(BsTanteiClubSNESRecomp)
 # hooks; the host is the framework's and improves on a submodule pull.
 # Add TIER2 once this port reads the interpreter-gap manifest after each run.
 snesrecomp_target_desktop_host(BsTanteiClubSNESRecomp)
-# Shader presets: the framework's catalog, plus our scanlines.
+# Shader presets: the framework's catalog. Our own scanline preset is gone, so take it out of
+# a build folder that still has it.
 snesrecomp_target_glsl_shader(BsTanteiClubSNESRecomp)
 snesrecomp_target_shader_presets(BsTanteiClubSNESRecomp)
-file(GLOB_RECURSE _pvs_shaders CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/shaders/*")
-set_property(TARGET BsTanteiClubSNESRecomp APPEND PROPERTY LINK_DEPENDS ${_pvs_shaders})
 add_custom_command(TARGET BsTanteiClubSNESRecomp POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_SOURCE_DIR}/assets/shaders" "$<TARGET_FILE_DIR:BsTanteiClubSNESRecomp>/assets/shaders"
-    COMMENT "Staging our shader presets" VERBATIM)
+    COMMAND ${CMAKE_COMMAND} -E rm -f
+        "$<TARGET_FILE_DIR:BsTanteiClubSNESRecomp>/assets/shaders/scanlines.glslp"
+        "$<TARGET_FILE_DIR:BsTanteiClubSNESRecomp>/assets/shaders/_passes/scanlines-pass.glsl"
+    VERBATIM)
 snesrecomp_target_stage_dir(BsTanteiClubSNESRecomp ${CMAKE_SOURCE_DIR}/assets/fonts assets/fonts)
 # Box art in each language, which the game swaps in for the launcher (src/options.c).
 snesrecomp_target_stage_dir(BsTanteiClubSNESRecomp ${CMAKE_SOURCE_DIR}/assets/img assets/img)
 snesrecomp_target_stage_dir(BsTanteiClubSNESRecomp ${CMAKE_SOURCE_DIR}/translation translation)
 snesrecomp_target_stage_dir(BsTanteiClubSNESRecomp ${CMAKE_SOURCE_DIR}/data/cues data/cues)
 snesrecomp_target_stage_dir(BsTanteiClubSNESRecomp ${CMAKE_SOURCE_DIR}/data/soundtrack data/soundtrack)
+# Staging runs after a link, so an edit to any of these relinks, or a build would leave the
+# old copy beside the executable.
+file(GLOB_RECURSE _pvs_staged CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/assets/fonts/*" "${CMAKE_SOURCE_DIR}/assets/img/*" "${CMAKE_SOURCE_DIR}/translation/*"
+    "${CMAKE_SOURCE_DIR}/data/cues/*" "${CMAKE_SOURCE_DIR}/data/soundtrack/*")
+set_property(TARGET BsTanteiClubSNESRecomp APPEND PROPERTY LINK_DEPENDS ${_pvs_staged})
 # rom.cfg (the ROM the wizard set this project up from; git-ignored) is
 # staged beside the executable when none is there yet, so the first launch
 # opens on that dump rather than asking for one.
