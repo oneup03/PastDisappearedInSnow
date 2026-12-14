@@ -18,6 +18,14 @@
  * - Long sounds (long_sounds.py). The filter judges a pitch against 0.15 s either side, which
  *   sits inside a sound as long as the alarm. Those are judged across the whole sound instead.
  *
+ * - Runs of typing (typing_runs.py), before the filter. The text sounds come 50 ms apart and most
+ *   last 29 ms, so a run of them fills the filter's 32 ms window and its 0.15 s either side: it
+ *   reads the run as one held note. Through an 8 ms window each hit stands 30 dB over the gaps
+ *   beside it, so they're found there, and whatever stands out during a hit comes down to the
+ *   level across the gaps. The cursor's blips are as short, and go the same way when one stands
+ *   far enough out alone. In clean music and under a voice this finds nothing, so every render
+ *   gets it.
+ *
  * The tools worked at 32 kHz. At 48 kHz every transform is half as long again, so each step sees
  * the same pitches and times.
  */
@@ -255,12 +263,22 @@ static void SidePercentiles(const float *v, long count, int side, double q1, dou
 static const float kCopyStandsDb = 2.0f;     /* over a copy, to read the copy there */
 static const double kHoldSeconds = 3.0;      /* for where a copy is the same music */
 static const double kCopyHolds = 0.7, kBarsHold = 0.4;
+/* A copy judged on its bass, which typing hardly reaches: the same music there is 0.9 and over, other
+ * music 0.5 and under, and the original player's sounds dip it only briefly, so short gaps close. */
+static const double kBassHolds = 0.6, kBassGapSeconds = 2.0;
+static const double kCopyBassHz[2] = {50.0, 200.0};
+/* A hole the MP3 encoder left in a copy, beside a loud sound of the player's: many of its pitches
+ * between kHoleHz suddenly this far under what they've been holding, the hiss with them (Zenpen's loop
+ * 4, 105.8 into its second pass: 0.47 to 0.61 of them, against 0.51 at most anywhere else, and that
+ * rarely). Not read there; a frame taken for one only keeps the take as it is. */
+static const double kHoleHz[2] = {1500.0, 7000.0}, kHoleSeconds = 0.5;
+static const float kHoleDb = 15.0f, kHoleShare = 0.45f;
 static const float kBarsOverDb = 6.0f;
 static const double kBarsLongest = 0.15;     /* seconds: as long as a typing hit or a beep */
 static const double kLowBandHz[2] = {80.0, 1500.0};
 
-/* The low band of the mid, for lining copies up: brick-wall, by overlap-add. */
-static float *LowBand(const int16 *pcm, long count, int rate) {
+/* A band of the mid, for lining copies up: brick-wall, by overlap-add. */
+static float *Band(const int16 *pcm, long count, int rate, const double hz[2]) {
     const Plan *p = PlanFor(4096 * rate / TOOL_RATE);
     float *out = (float *)calloc((size_t)count, sizeof(float));
     Cx *x = (Cx *)malloc(sizeof(Cx) * (size_t)(p ? p->n : 1));
@@ -270,7 +288,7 @@ static float *LowBand(const int16 *pcm, long count, int rate) {
         return NULL;
     }
     const int n = p->n, hop = n / 4;
-    const int low = (int)ceil(kLowBandHz[0] * n / rate), high = (int)floor(kLowBandHz[1] * n / rate);
+    const int low = (int)ceil(hz[0] * n / rate), high = (int)floor(hz[1] * n / rate);
     for (long first = hop - n; first < count; first += hop) {
         for (int i = 0; i < n; i++) {
             long at = first + i;
@@ -300,11 +318,15 @@ typedef struct Copy {
     long at;        /* where it starts in the wide read */
     bool *holds;    /* by frame */
     bool bars;
+    bool bass;      /* judged on the bass: also watched for holes */
+    float *level;   /* each pitch's power lately, for holes */
+    long level_at;  /* the frame it was last brought up to */
 } Copy;
 
-/* To the sample around the lag, then where it holds, frame by frame. */
-static bool LineUp(const float *low, long wide, long at0, long length, double lag, int rate, double holds_at, int hop, long frames,
-                   Copy *copy) {
+/* To the sample around the lag, then where it holds, frame by frame: by `judge`, the band it's
+ * judged on, or the low band if none. */
+static bool LineUp(const float *low, const float *judge, long wide, long at0, long length, double lag, int rate, double holds_at,
+                   int hop, long frames, Copy *copy) {
     const long reach = 64L * rate / TOOL_RATE, shift = lround(lag * rate);
     const int every = 4;  /* the band is far below the sample rate: every fourth sample will do */
     double own = 0;
@@ -339,8 +361,11 @@ static bool LineUp(const float *low, long wide, long at0, long length, double la
         return false;
     }
     double *xy = sums, *xx = sums + length + 1, *yy = sums + 2 * (length + 1);
+    const bool by_bass = judge != NULL;
+    if (!judge)
+        judge = low;
     for (long i = 0; i < length; i++) {
-        double x = low[at0 + i], y = low[best_at + i];
+        double x = judge[at0 + i], y = judge[best_at + i];
         xy[i + 1] = xy[i] + x * y;
         xx[i + 1] = xx[i] + x * x;
         yy[i + 1] = yy[i] + y * y;
@@ -352,7 +377,42 @@ static bool LineUp(const float *low, long wide, long at0, long length, double la
         copy->holds[f] = num / den > holds_at;
     }
     free(sums);
+    if (by_bass) {
+        const long gap = (long)(kBassGapSeconds * rate / hop);
+        long last = -1;
+        for (long f = 0; f < frames; f++) {
+            if (!copy->holds[f])
+                continue;
+            if (last >= 0 && f - last > 1 && f - last <= gap) {
+                for (long g = last + 1; g < f; g++)
+                    copy->holds[g] = true;
+            }
+            last = f;
+        }
+    }
     return true;
+}
+
+/* Whether this frame of a copy is a hole, keeping its recent level up to date either way. */
+static bool IsHole(Copy *copy, const float *m, long f, int bins, int n, int rate, int hop) {
+    const float keep = expf(-(float)hop / (float)(kHoleSeconds * rate)), under = powf(10.0f, -kHoleDb / 10);
+    const int first = (int)ceil(kHoleHz[0] * n / rate), last = (int)floor(kHoleHz[1] * n / rate);
+    if (copy->level_at != f - 1) {  /* a fresh start: nothing to judge by yet */
+        for (int b = 0; b < bins; b++)
+            copy->level[b] = m[b] * m[b];
+        copy->level_at = f;
+        return false;
+    }
+    int sunk = 0;
+    for (int b = first; b <= last && b < bins; b++)
+        sunk += m[b] * m[b] < copy->level[b] * under;
+    const bool hole = sunk > kHoleShare * (last - first + 1);
+    if (!hole) {
+        for (int b = 0; b < bins; b++)
+            copy->level[b] = copy->level[b] * keep + m[b] * m[b] * (1 - keep);
+    }
+    copy->level_at = f;
+    return hole;
 }
 
 bool CleanCopies(const CleanPlan *plan, float *audio, long samples, int rate, const Recording *from, double source,
@@ -377,7 +437,7 @@ bool CleanCopies(const CleanPlan *plan, float *audio, long samples, int rate, co
     bool ok = false;
     Reader *reader = (Reader *)calloc(1, sizeof(Reader));
     int16 *pcm = (int16 *)malloc(sizeof(int16) * (size_t)(wide * CHANNELS));
-    float *low = NULL, *change = NULL;
+    float *low = NULL, *bass = NULL, *change = NULL;
     Copy copies[2 * CLEAN_MOST_LAGS];
     int count = 0;
     Cx *spectra = (Cx *)malloc(sizeof(Cx) * (size_t)n * (size_t)(copy_total + 1));
@@ -401,14 +461,28 @@ bool CleanCopies(const CleanPlan *plan, float *audio, long samples, int rate, co
     }
     if (stopping())
         goto done;
-    low = LowBand(pcm, wide, rate);
+    low = Band(pcm, wide, rate, kLowBandHz);
     if (!low)
+        goto done;
+    bool any_bass = false;
+    for (int i = 0; i < plan->copy_count; i++)
+        any_bass = any_bass || plan->copy_bass[i];
+    if (any_bass && !(bass = Band(pcm, wide, rate, kCopyBassHz)))
         goto done;
     for (int i = 0; i < copy_total; i++) {
         bool bars = i >= plan->copy_count;
         double lag = bars ? plan->bars[i - plan->copy_count] : plan->copies[i];
-        if (LineUp(low, wide, at0, samples, lag, rate, bars ? kBarsHold : kCopyHolds, hop, frames, &copies[count])) {
+        bool by_bass = !bars && plan->copy_bass[i];
+        if (LineUp(low, by_bass ? bass : NULL, wide, at0, samples, lag, rate, bars ? kBarsHold : by_bass ? kBassHolds : kCopyHolds,
+                   hop, frames, &copies[count])) {
             copies[count].bars = bars;
+            copies[count].bass = by_bass;
+            if (by_bass && !(copies[count].level = (float *)calloc((size_t)bins, sizeof(float)))) {
+                free(copies[count].holds);
+                copies[count].holds = NULL;
+                goto done;
+            }
+            copies[count].level_at = -2;
             count++;
         } else {
             free(copies[count].holds);
@@ -418,7 +492,8 @@ bool CleanCopies(const CleanPlan *plan, float *audio, long samples, int rate, co
             goto done;
     }
     free(low);
-    low = NULL;
+    free(bass);
+    low = bass = NULL;
     change = (float *)calloc((size_t)(samples * CHANNELS), sizeof(float));
     if (!change)
         goto done;
@@ -465,6 +540,8 @@ bool CleanCopies(const CleanPlan *plan, float *audio, long samples, int rate, co
                 for (int b = 0; b < bins; b++)
                     m[b] = MidMagnitude(x, n, b);
                 if (copies[i].bars)
+                    continue;
+                if (copies[i].bass && IsHole(&copies[i], m, f, bins, n, rate, hop))
                     continue;
                 for (int b = 0; b < bins; b++) {
                     if (m[b] < best[b] && own_mag[b] > m[b] * stands) {
@@ -545,11 +622,14 @@ bool CleanCopies(const CleanPlan *plan, float *audio, long samples, int rate, co
         audio[i] += change[i];
     ok = true;
 done:
-    for (int i = 0; i < 2 * CLEAN_MOST_LAGS; i++)
+    for (int i = 0; i < 2 * CLEAN_MOST_LAGS; i++) {
         free(copies[i].holds);
+        free(copies[i].level);
+    }
     free(reader);
     free(pcm);
     free(low);
+    free(bass);
     free(change);
     free(spectra);
     free(mags);
@@ -1150,6 +1230,255 @@ done:
     return ok;
 }
 
+/* ---- runs of typing ------------------------------------------------------------------------ */
+
+/* As tuned in typing_runs.py: P there. Seconds, Hz and dB. */
+static const double kRunNear = 0.018, kRunFar = 0.030;      /* the gap either side of a hit, from its middle */
+static const double kRunApart = 0.03, kRunWithin = 0.36;    /* between hits, and how near two more must be */
+static const double kRunHalf = 0.018, kRunLowestHz = 250.0, kRunLongCore = 0.02;
+static const double kRunBlip = 0.03;                        /* a sound that isn't text counts if it's no longer */
+static const float kRunNarrow = 6, kRunOver = 6;
+/* How far out a hit's main pitch stands, another of its pitches with it, the main pitch alone, and a
+ * hit with no run round it. The first bar finds nothing in narration; the lower one finds a hit or
+ * two in three minutes of it and still nothing in music, so it's for renders that are music. */
+typedef struct RunBar {
+    float stands, second, single, lone;
+} RunBar;
+static const RunBar kRunBar = {12, 8, 18, 24}, kRunLowerBar = {8, 5, 14, 20};
+/* Where there are voices the lower bar counts only in a run that has a hit standing out by the first
+ * bar's measure, and alone a hit needs the first bar's too: an event's typing all goes, and in
+ * narration it finds a few blips a minute at most, each 24 dB out of the gaps beside it. */
+static const double kRunOwn = 0.03;                         /* seconds either side of a moment that's the broadcast's own */
+static const float kRunWeakestDb = -15;                     /* a pitch this far under the sound's strongest isn't judged */
+
+bool CleanTakesOffInRuns(const CleanSound *sound) { return sound->typing || sound->core <= kRunBlip; }
+
+typedef struct Hit {
+    long frame;
+    float score;
+    int order;
+    bool typing;
+} Hit;
+
+static int HitByScore(const void *a, const void *b) {
+    const Hit *x = (const Hit *)a, *y = (const Hit *)b;
+    if (x->score != y->score)
+        return x->score > y->score ? -1 : 1;
+    return (x->order > y->order) - (x->order < y->order);
+}
+
+static int HitByFrame(const void *a, const void *b) {
+    const Hit *x = (const Hit *)a, *y = (const Hit *)b;
+    return (x->frame > y->frame) - (x->frame < y->frame);
+}
+
+typedef struct Runs {
+    const float *level;  /* dB, frames by bins */
+    long frames;
+    int bins, near, far;
+} Runs;
+
+static inline float RunLevel(const Runs *r, long f, int b) {
+    f = f < 0 ? 0 : f >= r->frames ? r->frames - 1 : f;
+    b = b < 0 ? 0 : b >= r->bins ? r->bins - 1 : b;
+    return r->level[f * r->bins + b];
+}
+
+/* What a pitch holds in the gap one side of a frame: the median from `near` to `far` frames away. */
+static float RunGap(const Runs *r, long f, int b, int side) {
+    float v[64];
+    int count = 0;
+    for (int d = r->near; d <= r->far && count < 64; d++)
+        v[count++] = RunLevel(r, f + side * d, b);
+    return Median(v, count);
+}
+
+/* How far a pitch stands out of the gaps either side for as long as a hit's top lasts, or nothing
+ * if the pitches around it are up as well: a drum or a consonant lifts them all. */
+static float RunStands(const Runs *r, long f, int b, int top) {
+    float hold = RunLevel(r, f, b);
+    for (int d = -top; d <= top; d++)
+        hold = fminf(hold, RunLevel(r, f + d, b));
+    float around[4] = {RunLevel(r, f, b - 4), RunLevel(r, f, b - 3), RunLevel(r, f, b + 3), RunLevel(r, f, b + 4)};
+    if (hold - Median(around, 4) < kRunNarrow)
+        return -99.0f;
+    return hold - fmaxf(RunGap(r, f, b, -1), RunGap(r, f, b, 1));
+}
+
+static bool RunsPiece(const CleanPlan *plan, const float *x, long count, int rate, float *y) {
+    memcpy(y, x, sizeof(float) * (size_t)(count * CHANNELS));
+    const Plan *p = PlanFor(256 * rate / TOOL_RATE);
+    if (!p)
+        return false;
+    const int n = p->n, hop = n / 4, bins = n / 2 + 1;
+    const long frames = (count + n) / hop + 1;
+    const double per_second = (double)rate / hop;
+    const RunBar bar = plan->runs_lower ? kRunLowerBar : kRunBar;
+    const int apart = RoundHalfEven(kRunApart * per_second), within = RoundHalfEven(kRunWithin * per_second);
+    const int half = RoundHalfEven(kRunHalf * per_second), lowest = (int)ceil(kRunLowestHz * n / rate);
+    Runs r = {NULL, frames, bins, RoundHalfEven(kRunNear * per_second), RoundHalfEven(kRunFar * per_second)};
+    float *level = (float *)malloc(sizeof(float) * (size_t)frames * (size_t)bins);
+    float *score = (float *)malloc(sizeof(float) * (size_t)frames);
+    float *gain = NULL, *magnitude = (float *)malloc(sizeof(float) * (size_t)bins * 3);
+    bool *taken = (bool *)calloc((size_t)frames, sizeof(bool)), *touched = (bool *)calloc((size_t)frames, sizeof(bool));
+    Cx *buffer = (Cx *)malloc(sizeof(Cx) * (size_t)n);
+    Hit *hits = NULL;
+    long hit_count = 0, hit_room = 0;
+    bool ok = false;
+    if (!level || !score || !magnitude || !taken || !touched || !buffer)
+        goto done;
+    r.level = level;
+    for (long f = 0; f < frames; f++) {
+        MidSpectrum(p, x, count, f * hop - n, p->root, buffer, magnitude, bins);
+        for (int b = 0; b < bins; b++)
+            level[f * bins + b] = 20.0f * log10f(magnitude[b] + 1e-9f);
+    }
+    /* Each text sound: its main pitch out of the gaps, and one more of its pitches with it. */
+    int order = 0;
+    for (int i = 0; i < plan->sounds->count; i++) {
+        const CleanSound *sound = &plan->sounds->sounds[i];
+        if (!CleanTakesOffInRuns(sound))
+            continue;
+        int pitch[CLEAN_PITCHES], pitches = 0;
+        for (int k = 0; k < sound->count; k++) {
+            int b = RoundHalfEven(sound->hz[k] * n / rate);
+            if (sound->db[k] < kRunWeakestDb || sound->hz[k] < kRunLowestHz || b + 1 >= bins)
+                continue;
+            bool is_new = true;  /* pitches a bin apart are one pitch here */
+            for (int j = 0; j < pitches; j++)
+                is_new = is_new && abs(b - pitch[j]) >= 2;
+            if (is_new)
+                pitch[pitches++] = b;
+        }
+        if (!pitches)
+            continue;
+        const int top = sound->core > kRunLongCore ? 2 : 1;
+        for (long f = 0; f < frames; f++) {
+            /* The main pitch, and one more with it; or the main pitch alone, further out. */
+            const float main = RunStands(&r, f, pitch[0], top);
+            score[f] = main - (bar.single - bar.stands);
+            if (main < bar.stands)
+                continue;
+            for (int k = 1; k < pitches && score[f] != main; k++) {
+                if (RunStands(&r, f, pitch[k], top) >= bar.second)
+                    score[f] = main;
+            }
+        }
+        for (long t = 0; t < frames; t++) {
+            if (score[t] < bar.stands)
+                continue;
+            const long lo = t - apart > 0 ? t - apart : 0, hi = t + apart + 1 < frames ? t + apart + 1 : frames;
+            bool peak = true;
+            for (long u = lo; u < hi && peak; u++)
+                peak = u < t ? score[u] < score[t] : score[u] <= score[t];
+            if (!peak)
+                continue;
+            if (hit_count == hit_room) {
+                hit_room = hit_room ? hit_room * 2 : 1024;
+                Hit *grown = (Hit *)realloc(hits, sizeof(Hit) * (size_t)hit_room);
+                if (!grown)
+                    goto done;
+                hits = grown;
+            }
+            hits[hit_count++] = (Hit){t, score[t], order++, sound->typing};
+        }
+    }
+    /* One hit a moment, the best fit; then only those in a run, or far enough out alone. */
+    qsort(hits, (size_t)hit_count, sizeof(Hit), HitByScore);
+    long kept = 0;
+    for (long i = 0; i < hit_count; i++) {
+        const long t = hits[i].frame;
+        if (taken[t])
+            continue;
+        for (long u = t - apart > 0 ? t - apart : 0; u <= t + apart && u < frames; u++)
+            taken[u] = true;
+        hits[kept++] = hits[i];
+    }
+    qsort(hits, (size_t)kept, sizeof(Hit), HitByFrame);
+    gain = (float *)malloc(sizeof(float) * (size_t)frames * (size_t)bins);
+    if (!gain)
+        goto done;
+    for (size_t i = 0; i < (size_t)frames * (size_t)bins; i++)
+        gain[i] = 1.0f;
+    const float over = powf(10.0f, kRunOver / 20);
+    float *left = magnitude + bins, *right = magnitude + 2 * bins;
+    long first_near = 0;
+    for (long i = 0; i < kept; i++) {
+        const long t = hits[i].frame;
+        while (hits[first_near].frame < t - within)
+            first_near++;
+        long others = 0;
+        for (long j = first_near; j < kept && hits[j].frame <= t + within; j++)
+            others += hits[j].frame != t;
+        float best = 0;
+        for (long j = first_near; j < kept && hits[j].frame <= t + within; j++)
+            best = fmaxf(best, hits[j].score);
+        const bool run = hits[i].typing && others >= 2 && (!plan->runs_seeded || best >= kRunBar.stands);
+        if (!run && hits[i].score < (plan->runs_seeded ? kRunBar.lone : bar.lone))
+            continue;
+        /* A trill of the birdsong, say: it's there at the same moment in every recording. */
+        bool own = false;
+        for (int j = 0; j < plan->own_count && !own; j++) {
+            double apart_by = fabs(plan->piece_from + (t * hop - n / 2.0) / rate - plan->own[j]);
+            if (plan->piece_round > 0)
+                apart_by = fabs(remainder(apart_by, plan->piece_round));
+            own = apart_by <= kRunOwn;
+        }
+        if (own)
+            continue;
+        /* The level across the gaps: what each pitch holds in the gap either side, straight across. */
+        for (int b = lowest; b < bins; b++) {
+            left[b] = powf(10.0f, RunGap(&r, t, b, -1) / 20);
+            right[b] = powf(10.0f, RunGap(&r, t, b, 1) / 20);
+        }
+        const long a = t - half > 0 ? t - half : 0, e = t + half < frames - 1 ? t + half : frames - 1;
+        for (long u = a; u <= e; u++) {
+            const float w = (float)(u - a + 1) / (float)(e - a + 2);
+            for (int b = lowest; b < bins; b++) {
+                const float across = left[b] + (right[b] - left[b]) * w, now = powf(10.0f, level[u * bins + b] / 20);
+                if (now > across * over && across / (now + 1e-12f) < gain[u * bins + b])
+                    gain[u * bins + b] = across / (now + 1e-12f);
+            }
+            touched[u] = true;
+        }
+    }
+    for (long f = 0; f < frames; f++) {
+        if (!touched[f])
+            continue;
+        const long first = f * hop - n;
+        ReadFrame(x, count, first, p->root, n, buffer);
+        Fft(p, buffer);
+        for (int b = 0; b < bins; b++) {
+            const float g = gain[f * bins + b] - 1.0f;
+            buffer[b].re *= g;
+            buffer[b].im *= g;
+            if (b && b < n - b) {
+                buffer[n - b].re *= g;
+                buffer[n - b].im *= g;
+            }
+        }
+        InverseFft(p, buffer);
+        for (int k = 0; k < n; k++) {
+            const long at = first + k;
+            if (at >= 0 && at < count) {
+                y[at * CHANNELS] += buffer[k].re * p->root[k] / 2.0f;
+                y[at * CHANNELS + 1] += buffer[k].im * p->root[k] / 2.0f;
+            }
+        }
+    }
+    ok = true;
+done:
+    free(level);
+    free(score);
+    free(gain);
+    free(magnitude);
+    free(taken);
+    free(touched);
+    free(buffer);
+    free(hits);
+    return ok;
+}
+
 /* ---- long sounds --------------------------------------------------------------------------- */
 
 static const double kLongSide = 0.3, kLongTopHz = 12000;
@@ -1387,7 +1716,10 @@ static bool InPieces(Piece piece, const CleanPlan *plan, float *audio, long samp
             goto done;
         long a = i * chunk, lo = a - overlap > 0 ? a - overlap : 0;
         long hi = i + 1 == starts ? total : (a + chunk + overlap < total ? a + chunk + overlap : total);
-        if (!piece(plan, ext + lo * CHANNELS, hi - lo, rate, out))
+        CleanPlan here = *plan;
+        here.piece_from = (double)(lo - context) / rate;
+        here.piece_round = round ? (double)samples / rate : 0.0;
+        if (!piece(&here, ext + lo * CHANNELS, hi - lo, rate, out))
             goto done;
         for (long j = 0; j < hi - lo; j++) {
             float ramp = 1.0f;
@@ -1419,10 +1751,15 @@ done:
 static bool FilterAll(const CleanPlan *plan, float *audio, long samples, int rate, bool round, bool (*stopping)(void)) {
     if (!plan->sounds || (rate * 1024) % TOOL_RATE || samples < 2)
         return true;
+    if (plan->runs && plan->sounds->count && !InPieces(RunsPiece, plan, audio, samples, rate, round, stopping))
+        return false;
     if (plan->filter && plan->sounds->count && !InPieces(FilterPiece, plan, audio, samples, rate, round, stopping))
         return false;
-    if (plan->long_sounds && plan->sounds->long_count)
-        return InPieces(LongPiece, plan, audio, samples, rate, round, stopping);
+    if (plan->long_sounds && plan->sounds->long_count && !InPieces(LongPiece, plan, audio, samples, rate, round, stopping))
+        return false;
+    /* And again: a hit between two louder ones, or under a sound the filter took off, shows now. */
+    if (plan->runs && plan->sounds->count && (plan->filter || plan->long_sounds))
+        return InPieces(RunsPiece, plan, audio, samples, rate, round, stopping);
     return true;
 }
 

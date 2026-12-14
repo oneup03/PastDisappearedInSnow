@@ -42,6 +42,12 @@ typedef struct RenderPatch {
     int line_count;
 } RenderPatch;
 
+/* A stretch of the loop that takes its music from where the track comes round to it again:
+ * where every pass has a voice over it, so the voice would otherwise come back each time. */
+typedef struct RenderBorrow {
+    double from, to, source;  /* seconds of phase: [from, to) reads source + (phase - from) */
+} RenderBorrow;
+
 typedef struct RenderPlan {
     int rate;
     long samples;
@@ -55,6 +61,8 @@ typedef struct RenderPlan {
     const RenderRange *as_is;    /* left exactly as the takes have it: a voice that stays */
     int as_is_count;
     const CleanPlan *clean;      /* cleaning one take of the track, or NULL */
+    const RenderBorrow *borrows;
+    int borrow_count;
 } RenderPlan;
 
 /* The clean pass, as interleaved samples to free, or NULL if `stopping` says to give up. */

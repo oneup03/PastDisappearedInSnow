@@ -16,8 +16,9 @@ PacingMode PacingGetMode(void);
  * Returns true if the clocks must not tick this frame. */
 bool PacingOnFrame(uint8 *ram);
 
-/* Whether the current scene lets the player act. */
-bool PacingSceneHasActions(const uint8 *ram);
+/* Whether it's the player's turn: the scene lets them act, and neither its opening, a timed
+ * event nor its deadline is playing out. */
+bool PacingPlayersTurn(const uint8 *ram);
 
 /* The answer PacingOnFrame gave for the current frame. */
 bool PacingIsHolding(void);

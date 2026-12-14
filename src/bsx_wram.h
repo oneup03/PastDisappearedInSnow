@@ -29,6 +29,13 @@ enum {
     WRAM_PAD_PRESSED = 0x4149,
     WRAM_PAD_RELEASED = 0x414F,
 
+    /* The script windows are $80 bytes each from $3400 (src/text.c). The second runs the
+     * scene's own script: its position, or $FFFF while the player chooses what to do. */
+    WRAM_SCENE_WINDOW = 0x3480,
+    WINDOW_PC = 0x04,
+    WINDOW_BANK = 0x06,
+    WINDOW_RETURN_PC = 0x08,  /* back into the script from a speaker's name, or $FFFF */
+
     /* Script variables are words from $42C9. */
     WRAM_VAR_EVENT_STATE = 0x4349,  /* variable $40 */
     WRAM_SCENE_NUMBER = 0x434B,     /* variable $41 */

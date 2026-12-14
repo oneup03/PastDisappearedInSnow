@@ -28,7 +28,7 @@
 #include "cpu_state.h"
 #include "font.h"
 
-void BsxTraceTextShot(const char *name);  /* src/bsx_hle.c */
+void BsxTraceTextShot(const char *name, const uint8 *ram);  /* src/bsx_hle.c */
 #include "host_paths.h"
 #include "script.h"
 #include "session.h"
@@ -1059,7 +1059,7 @@ static void PlayTypingSound(uint8 *ram, uint32 win) {
     uint16 sound = Read16(ram, win + WIN_TYPING_SOUND);
     if (Read16(ram, win + WIN_RETURN_PC) != 0xFFFF || sound == 0 || sound == 0xFFFF)
         return;
-    if (AudioRecordingCoversEffects(ram))
+    if (AudioRecordingCoversEffect(ram, (uint8)sound))
         return;
     uint8 queued = ram[WRAM_SOUND_QUEUE];
     if (queued == 0 || queued >= (uint8)sound)
@@ -1124,7 +1124,7 @@ RecompReturn HleTextOpcode(CpuState *cpu) {
                 char name[32];
                 static const char *const kKeys[PART_COUNT] = {"zen", "chu", "kou"};
                 snprintf(name, sizeof(name), "%s_%06X", kKeys[ram[WRAM_PVS_PART] % PART_COUNT], (unsigned)(start & 0x3FFFFF));
-                BsxTraceTextShot(name);
+                BsxTraceTextShot(name, ram);
             } else {
                 Write16(ram, win + WIN_PC, (uint16)start);
             }

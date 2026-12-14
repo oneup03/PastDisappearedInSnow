@@ -17,14 +17,13 @@ you want the audio.
   match the voices.
 - Save states that work across parts, rewind, and resuming where you left off.
 - Two ways to play: **Real Time**, as it aired, or **Unlimited Time**, which stops the clock
-  before each timed event until SELECT moves on.
+  before each timed event until START moves on.
 - The broadcast's voices and music from a recording, in sync with the game's clock, or just
   the game's own sounds.
 - Parts run on as acts of one story: the cast list that closed each broadcast only runs at
   the very end, which credits everyone, and the announcement from the reruns is gone.
-- Stretched or integer scaling, and a scanline shader.
 - Mouse or gamepad. The hand follows the mouse; left click is A, right click is B, and middle
-  click is SELECT.
+  click is START.
 
 ## What's missing
 
@@ -41,12 +40,17 @@ you want the audio.
   take in every recording, so have all three recordings if you can. Where a track plays only
   once, any part of it that repeats within itself stands in, and the rest is filtered as far as
   possible without harming the music. Music that plays while it's your turn, outside those
-  tracks, is filtered the same way. Either way you may still hear some bleed through, mostly
-  faint beeps and typing.
+  tracks, is filtered the same way. Runs of typing come off everything. You may still hear some
+  bleed through, mostly a faint beep or a door or footstep sound.
   [docs/AUDIO_STATUS.md](docs/AUDIO_STATUS.md) lists where each track stands.
-- **Voices stay as broadcast.** Dialogue is never cut, and on tracks that repeat it plays as
-  recorded, so any effects under a line of dialogue remain. On tracks that play only once, the
-  filter that takes off the player's sounds runs under dialogue too.
+- **Voices stay as broadcast.** Dialogue is never cut. Where the story plays out on its own,
+  you hear the broadcast, with the original player's typing and button presses taken off: the
+  game makes those sounds itself, in step with its own text and your own presses. The alarm
+  that opens a timed event and the short jingles still come from the recording.
+- **Music follows the scene, not always the broadcast.** While a scene's dialogue or a timed
+  event plays, you hear the broadcast as it was. In your turn you hear the scene's own music,
+  even where the broadcast carried the last scene's music on (in Part 1, 30:08 to 30:45), so the
+  music can change a little after the broadcast's did, or before.
 - **Soundtrack versions.** A few investigation tunes can be swapped for versions from the
   Famicom Detective Club albums (see below). They're different arrangements, so the music
   changes character when one comes in after the scene's opening dialogue.
@@ -72,10 +76,10 @@ broadcast. They're optional. They're known by size, because the names of two are
 
 Put them in `inputs/`. At launch the audio is copied out of them
 as it is, with no re-encoding, and they can be deleted after that. A background task then
-renders a cleaned copy of each looping track, and of the music that plays in your turn
-between them, into `audio/loops/`, once. That takes about fifteen minutes, up to about a
-gigabyte of memory and about 800 MB of disk, and you can play meanwhile: each track uses its
-cleaned copy as soon as it's ready.
+renders a cleaned copy of each looping track, of the music that plays in your turn between
+them, and of the stretches where the story plays out on its own, into `audio/loops/`, once.
+That takes about twenty minutes, up to about a gigabyte of memory and about a gigabyte of
+disk, and you can play meanwhile: each track uses its cleaned copy as soon as it's ready.
 
 Optionally, a few tunes behind the investigations are ones the composer, Kenji Yamamoto,
 also wrote for the Famicom Detective Club games, and their albums have clean versions. Put
@@ -100,35 +104,39 @@ From then on, run the copy in `build/`. A Linux pack needs glibc 2.35 or newer.
 ### Controls
 
 The hand on screen follows the mouse. A gamepad's face buttons work by position, as on a
-Super Famicom pad, so the right-hand button is A.
+Super Famicom pad, so the right-hand button is A. The game never uses X, Y or SELECT, so on a
+gamepad those buttons do other things.
 
 | Button | Keyboard | Gamepad | Mouse |
 |---|---|---|---|
 | A | X | Right face button (B on an Xbox pad) | Left click |
 | B | Z | Bottom face button (Xbox A) | Right click |
-| X | S | Top face button (Xbox Y) | |
-| Y | A | Left face button (Xbox X) | |
 | L, R | C, V | Shoulder buttons | |
-| START | Enter | Start (Menu) | |
-| SELECT | Right Shift | Back (View) | Middle click |
+| START | Enter | Start (Menu) | Middle click |
 | Directions | Arrow keys | D-pad | |
 
-SELECT moves on when Unlimited Time has stopped the clock, and START leaves the screen at
-the end of a part.
+L brings the hand back to the middle of the picture, and R takes it to the commands. START
+moves on when Unlimited Time has stopped the clock, and leaves the screen at the end of a part.
 
-| Key | Does |
-|---|---|
-| F1 to F10 | Load from save slot 1 to 10 |
-| Shift+F1 to Shift+F10 | Save to slot 1 to 10 |
-| F11 | Save states, with pictures |
-| F12 | Rewind |
-| Tab, held | Fast forward |
-| P | Pause (Shift+P pauses without dimming) |
-| Alt+Enter | Full screen |
-| Ctrl+Up, Ctrl+Down | Bigger or smaller window |
-| Keypad + and - | Volume |
-| Ctrl+R | Reset |
-| F | Show the frame rate |
+| Does | Keyboard | Gamepad |
+|---|---|---|
+| Save states, with pictures | F11 | Back (View) |
+| Save in the save states screen | S | Left face button (Xbox X) |
+| Game menu: settings, language, sound | Ctrl+L | Top face button (Xbox Y) |
+| Rewind | F12 | Left trigger |
+| Fast forward, held | Tab | Right trigger |
+| Load from save slot 1 to 10 | F1 to F10 | |
+| Save to slot 1 to 10 | Shift+F1 to Shift+F10 | |
+| Pause (Shift+P pauses without dimming) | P | |
+| Full screen | Alt+Enter | |
+| Bigger or smaller window | Ctrl+Up, Ctrl+Down | |
+| Volume | Keypad + and - | |
+| Reset | Ctrl+R | |
+| Show the frame rate | F | |
+
+Rewind shows a strip of moments to go back to: left and right pick one, A goes back to it and B
+leaves it as it was. The gamepad layout is written into `config.ini` the first time the game runs
+with the standard one there; a layout you've changed is left alone.
 
 To change them, edit `keybinds.ini` (the keyboard's buttons) or `config.ini` (`[KeyMap]` for the
 keys above, `[GamepadMap]` for the pad) beside the program, then restart it.

@@ -15,15 +15,42 @@ the ones in `tools/analysis/clean/` also write MP3s of their result, for listeni
 | **Repeats** | The track comes round again, in this recording or another. Each slice reads whichever pass has nothing over it. | `tools/analysis/match_effects.py` |
 | **Suite** | The opening track: three sections in a different order in each part, rebuilt as one cycle. | `match_effects.py`, `suite =` line |
 | **Two takes** | One pass of the track in each of two recordings. Cuts between them, and the render replaces each known player sound from the other take. | `tools/analysis/two_takes.py` |
-| **Copies** | The music repeats within one take: its own exact repeat (`copies =`), or its bars (`bars =`). Pitch by pitch, a point that stands clearly above its copy reads the copy, or comes down to the bars' level if it's brief like a beep. | `clean/self_similar.py` finds the lags, `clean/copy_merge.py` |
+| **Copies** | The music repeats within one take: its own exact repeat (`copies =`), or its bars (`bars =`). Pitch by pitch, a point that stands clearly above its copy reads the copy, or comes down to the bars' level if it's brief like a beep. A copy counts only where the two match closely over 3 s, which the player's sounds over either can spoil; `bass copies =` judges that on the bass instead (50 to 200 Hz, over 0.6, gaps up to 2 s closed), which typing hardly reaches, and doesn't read a bass copy where it has a hole from the MP3 encoder (most of 1.5 to 7 kHz suddenly 15 dB down, as beside a loud alarm). | `clean/self_similar.py` finds the lags, `clean/copy_merge.py` |
 | **Filter** | One take with the player's sounds on it (`clean = filter`). Each known sound's pitches are found where they jump out together, and brought down to the level around them. Typing runs are learnt and taken off as they go. | `clean/one_take_filter.py`, with the pitches in `data/cues/sounds.toml` from `clean/export_sounds.py` |
+| **Runs of typing** | Every render, and every stretch played from the recording, before anything else and once more after the filter. `own =` lists moments in a loop that pass for typing but are the broadcast's own: the birdsong track's trills, known because both recordings have them at the same instant. The text sounds come 50 ms apart and most last 29 ms, so a run of them fills the filter's 32 ms window and reads as one held note; through an 8 ms window each hit stands 30 dB over the gaps beside it. A hit is a text sound's main pitch out of the gap either side, with another of its pitches or further out alone; hits count in runs of three within 0.36 s, or alone at 24 dB, which is how the cursor's blips go. Renders and filtered stretches, which are music, use a lower bar (8 dB, alone at 20) that still finds nothing in clean music. Scripted stretches have narration: there the lower bar counts only in a run with a hit at the first bar, and a hit alone needs 24 dB. Whatever stands out during a hit comes down to the level across the gaps. | `clean/typing_runs.py`; `clean/audit_renders.py` lists what the same test still finds in the renders; `clean/clean_file.c` runs the game's own cleaning over a file |
 | **Long sounds** | The alarm and others too long for the filter's window (with the filter, or alone as `clean = long`). | `clean/long_sounds.py`; `clean/scan_long_sounds.py` lists where any are left in the renders |
+| **Borrow** | Every pass has the same voice over a stretch, but the music comes round again within the track. After the first time through, that stretch reads it from there in the clean pass (`borrow = <from> <to> <source>`), crossing in and out over 0.3 s. | By hand: a chroma match within the render, then the lag by cross-correlation |
 | **One take** | Only one pass anywhere. A loop with a fade for holds. Once cleaned, the first time through plays the cleaned render too, up to the fade. | `tools/analysis/soft_loop.py` |
 
-Dialogue is never cut. On repeating tracks the first time through plays the recording wherever
-there is dialogue (`keep` ranges), and a hold plays a clean pass without it wherever another pass
-has none. On one-take tracks the first time through plays the cleaned render up to its fade, so
-the filter runs under any dialogue there, taking off only the player's sounds.
+Dialogue is never cut. While a scene's opening, a timed event or its deadline plays, the game plays
+the recording, voices and all (`scripted =` lines). The game's own sounds are on it there, but at
+the original's pace: its text was Japanese, and the original player pressed on through the
+dialogue when they chose. So runs of typing and the cursor's blips come off those stretches, by the
+one stage that leaves a voice alone, and the game makes those sounds itself; its jingles, the alarm
+and longer effects stay on the recording, and the game keeps quiet for them. In the player's turn
+the game makes all its own sounds, and plays the scene's loop, from wherever its phase has got to,
+even before or after its span. Within a turn, a repeating
+track plays the recording wherever there is dialogue (`keep` ranges), and a hold plays a clean pass
+without it wherever another pass has none, or, where every pass has a voice, wherever the music
+comes round again in the track. On one-take tracks the first time through plays the cleaned render
+up to its fade, so the filter runs under any dialogue there, taking off only the player's sounds.
+
+## What the audit finds
+
+`tools/analysis/clean/audit_renders.py` runs the runs stage's own test over every render. On clips
+marked up by ear, its hits fell in almost exactly the seconds written down, so it stands in for a
+first listen. It can't hear what that stage isn't built for: the alarm, doors,
+footsteps and jingles, or a text sound with one low pitch.
+
+| | Before (2026-12-09) | Now (2026-12-14) |
+|---|---|---|
+| Zenpen's 8 loops, 21.8 min | 543 hits at the first bar, 799 at the lower | none |
+| Chuuhen's 14 loops, 29.8 min | 471, 789 | 22, 35: the birdsong's own trills, kept |
+| Kouhen's 7 loops, 17.1 min | 213, 347 | 30, 45: the same |
+| Four clips of Zenpen as the game plays it, 12.2 min | about 330 at the first bar | 0, and 6 at the lower |
+
+So the notes in the tables below about typing and beeps left in a track are from before this, and
+most no longer hold; they stay until someone has listened again.
 
 ## Repeating tracks
 
@@ -31,9 +58,10 @@ the filter runs under any dialogue there, taking off only the player's sounds.
 |---|---|---|---|---|
 | zen 0, chu 0, kou 0 | 187.9, 97.7, 192.0 | 118.5 | Suite | Better than before. Effects remain into the loop at 41 (faint typing), 49 (timer beep), 52 to 63, and from 106 on, where only one pass exists. A sound like an ending at 106.8 is in every pass. Kouhen: a rough transition at 33. |
 | zen 1 | 404.7 | 144.3 | Repeats | Beeps and typing from 142 into the loop to its end. Soundtrack version: Utsugi Detective Agency. |
+| zen 6 | 2816.0 | 144.3 | Repeats (zen 1's takes) | Scene 11's turn. The broadcast plays one pass of this performance from 2816.04, then two other performances of the tune (from about 2960, and the old single-take loop from 3166.3) with typing all through them and no second take of either. The whole turn now plays this one, so it carries straight on from the recording as the turn starts. |
 | zen 2 | 907.5 | 136.5 | Repeats | Beeps and typing at 6 to 13, 16, 19 into the loop. Percussion changes between recordings. |
-| zen 3 | 1480.3 | 143.7 | Repeats | Beeps at 26, 54; typing and beeps at 75 to 77, 90 to 91. Voice in every pass at 0 to 27 and 75 to 79. Soundtrack version: Memories. |
-| zen 7 | 3335.6 | 48.4 | Repeats | Approved. Voice in every pass at 0 to 27, so a hold repeats it. |
+| zen 3 | 1480.3 | 143.7 | Repeats, borrow, filter | Every pass opens with a scene's dialogue at 0 to 27, so later passes repeated the grandmother's lines. The track is two halves of the same music, so 0 to 27.9 now reads 71.85 on. Beeps at 54, typing and beeps at 75 to 77 and 90 to 91 are in every pass, so the filter now runs over the whole pass: it takes about -20 dB off throughout, so this waits on a listen. The sound at 75 to 79 in every pass has no words, and is probably the music's own. Soundtrack version: Memories. |
+| zen 7 | 3335.6 | 48.4 | As broadcast | Nobody can act in the ending, so it never holds and the original player made no sounds: the whole span is a `keep`. The render repeated the opening dialogue in the third pass, over the end screen. Only the first pass in this recording has a voice; the other passes with one were Chuuhen's and Kouhen's endings. |
 | chu 3 | 979.5 | 136.5 | Repeats | A beep at 32 into the loop. Percussion changes, not too bad. |
 | chu 12 | 2777.7 | 144.3 | Repeats | Beeps and typing at 30 to 34 into the loop. Soundtrack version: Utsugi Detective Agency. |
 | chu 13 | 3267.3 | 42.4 | Repeats | Approved. |
@@ -45,9 +73,8 @@ the filter runs under any dialogue there, taking off only the player's sounds.
 
 | Part / loop | Start | Length | Method | Status |
 |---|---|---|---|---|
-| zen 4 (E) | 1849.6 | 241 | Bars (every 16.04 s), then filter | Accepted for now. |
+| zen 4 (E) | 1849.6 | 241 | Runs, bass copy, bars (every 16.04 s), then filter | The track comes round from 2090.15, the same music wherever the bass agrees: about 0 to 4, 21 to 33, 39 to 53, 55 to 69, 85 to 115 into the loop. There the second pass takes the typing off (`bass copies = 240.555125`); 50 to 70 and 94 came out clean, and the doorbell at 46 to 48. Typing at 98 is quieter but still there, and faint typing at 106 to 111, where both passes have some. From 136 on there's one take, filtered only. |
 | zen 5 (Z9) | 2283.4 | 334 | Copies, then filter | Repeats within itself every 142.24 s from 48 to 174 s in; that stretch reads from its copy, and the filter does the rest. Alarms at 16.5 and 326.8 taken off. Accepted: effects gone or much quieter. |
-| zen 6 (Z11) | 3166.3 | 145 | Bars (every 28.87 s), then filter | Accepted for now. Same tune as Utsugi, but a different performance from the other parts' takes. Soundtrack version: Utsugi, in holds. |
 | chu 1 (haze) | 559.7 | 132 | Bars (every 8.99 s), then filter | Accepted for now; the bars hold only briefly here, so it's mostly the filter. Earlier review heard beeps at 10, 16, 19, 48, 57, 70, 79 to 80, 83, 91, 94, 104 to 108, 114 to 116 in. Soundtrack version: Tension, in holds. |
 | chu 2 (sparse) | 727.8 | 132 | Copies, then filter | Repeats within itself every 71.6 s over part of its length; reads from that copy, then the filter. Accepted. |
 | chu 4 (C7) | 1265.1 | 83 | One take | Filtered. Still heard: a click-like typing at 10 to 12, beep at 52, typing at 32. The clicks are like the track's own percussion. |

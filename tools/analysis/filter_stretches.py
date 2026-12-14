@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Which stretches of music to clean in the player's turn: the `filter =` lines in data/cues.
+"""Which stretches of the recording to clean where the game plays it as it is: the `filter =` and
+`scripted =` lines in data/cues.
 
 Outside the loops, and inside a loop's `keep` ranges, the game plays the recording as it is
-(src/audio.c PhysicalMedia). That's right in a scripted stretch, where the recording's typing and
-beeps are the game's own. In the player's turn the game plays the player's sounds itself, so
+(src/audio.c PhysicalMedia). In the player's turn the game plays the player's sounds itself, so
 there the recording's are the original player's, or doubles of ours. Those stretches get the
-one-take filter, which the game renders once (src/loop_clean.c CleanStretch). Voices stay as
-recorded: wherever anyone speaks is left out.
+one-take filter (`filter =`), which the game renders once (src/loop_clean.c CleanStretch). Voices
+stay as recorded: wherever anyone speaks is left out.
+
+In a scripted stretch the recording's sounds are the game's own, but at the original's pace: its
+text was Japanese, and the original player pressed on through the dialogue when they chose. Every
+scripted stretch is a `scripted =` line: only runs of typing and the cursor's blips come off it,
+by a stage that leaves voices alone, and the game makes those sounds itself there.
 
 The turns come from a run of the game with PVS_TRACE_TURNS=1, one part a run, as a part's end
 screen waits for START:
@@ -32,6 +37,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 PARTS = ("zen", "chu", "kou")
 JOIN = 0.05          # seconds: closer than this, two raw stretches are one
 SHORTEST = 2.0       # seconds: a shorter stretch isn't worth a render
+SCRIPTED_JOIN = 0.5  # seconds: scripted stretches this close are one
+SCRIPTED_TAIL = 1.0  # seconds the recording plays on into the turn: until the game is sure of it, and its queue has run out
 LISTEN_PAD = 1.0     # of the recording either side, when listening for speech
 SPEECH_BEFORE = 0.4  # seconds kept as recorded before a voice, and after it
 SPEECH_AFTER = 0.6
@@ -137,6 +144,13 @@ def player_turns(logs, part, stop):
     return windows
 
 
+def scripted_stretches(turns, stop):
+    """Where the game runs its script, in recording seconds: everything but the player's turns.
+    A turn that flickers for a moment at a scene change doesn't split one."""
+    spans = merged(subtract([(0.0, stop)], merged(turns, 0.0)), SCRIPTED_JOIN)
+    return [(a, min(b + SCRIPTED_TAIL, stop)) for a, b in spans if b - a >= SHORTEST]
+
+
 def clock(cues, media):
     c = cues["rate"] * media + cues["offset"]
     return f"{int(c // 60)}:{c % 60:04.1f}"
@@ -228,10 +242,13 @@ def voices(record, a, b):
     return merged(found + [(w["start"], w["end"]) for w in words], 0.0), words
 
 
-def write_lines(part, cues, stretches):
-    lines = [line for line in cues["lines"] if not line.startswith("filter = ")]
+def write_lines(part, cues, stretches, scripted=()):
+    """The filter lines, worked out again, and any written by hand kept as they are."""
+    by_hand = [line for line in cues["lines"] if line.startswith("filter = ") and "# by hand" in line]
+    lines = [line for line in cues["lines"] if not line.startswith(("filter = ", "scripted = "))]
     where = next((i for i, line in enumerate(lines) if line.startswith("loop = ")), len(lines))
-    lines[where:where] = [f"filter = {a:.4f} {b:.4f}\n" for a, b in stretches]
+    lines[where:where] = ([f"filter = {a:.4f} {b:.4f}\n" for a, b in stretches] + by_hand
+                          + [f"scripted = {a:.4f} {b:.4f}\n" for a, b in scripted])
     (ROOT / "data" / "cues" / f"{part}.toml").write_text("".join(lines))
 
 
@@ -286,9 +303,11 @@ def main():
             for c, d in spoken:
                 said = " / ".join(w["text"][:30] for w in words if w["end"] > c and w["start"] < d)
                 print(f"      voice {c:8.2f}-{d:8.2f}  {said or '(no words)'}")
+        scripted = scripted_stretches(turns, cues["stop"] or max(b for _, b in turns))
+        print(f"  scripted: {len(scripted)} stretches, {sum(b - a for a, b in scripted) / 60:.1f} min")
         if args.write:
-            write_lines(part, cues, stretches)
-            print(f"  wrote {len(stretches)} lines to data/cues/{part}.toml")
+            write_lines(part, cues, stretches, scripted)
+            print(f"  wrote {len(stretches)} filter and {len(scripted)} scripted lines to data/cues/{part}.toml")
 
 
 if __name__ == "__main__":

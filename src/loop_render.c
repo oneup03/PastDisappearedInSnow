@@ -38,6 +38,7 @@ static const double kLowestHz = 300.0, kHighestHz = 9000.0;
 static const double kPatchLowestHz = 150.0, kPatchTopHz = 2300.0;  /* the birds are over this */
 enum { PATCH_LINE_REACH = 2 };  /* bins each way: a short sound is a wide line */
 static const float kWindowSum = 2.0f;           /* of the window squared, at this hop */
+static const double kBorrowCrossSeconds = 0.3;
 static const double kPi = 3.14159265358979323846;
 
 typedef struct Complex {
@@ -346,6 +347,35 @@ static bool PatchedBins(const RenderPlan *plan, double from, double to, int *fir
     return any;
 }
 
+/* Replace a stretch with the music from elsewhere in the clean pass, crossing into it just
+ * before it starts (round the end of the loop, if it starts at the top) and back just before it
+ * ends. The two are the same music but not the same sound, so the crossings are equal power. */
+static bool Borrow(float *base, long length, int rate, const RenderBorrow *borrow) {
+    const long cross = lround(kBorrowCrossSeconds * rate);
+    const long from = lround(borrow->from * rate), to = lround(borrow->to * rate);
+    const long lag = lround((borrow->source - borrow->from) * rate);
+    const long span = to - from + cross;
+    if (span <= cross || span > length)
+        return false;
+    float *copy = (float *)malloc(sizeof(float) * (size_t)(span * CHANNELS));
+    if (!copy)
+        return false;
+    for (long i = 0; i < span; i++) {
+        const float *at = base + ((from - cross + i + lag + 2 * length) % length) * CHANNELS;
+        copy[i * CHANNELS] = at[0];
+        copy[i * CHANNELS + 1] = at[1];
+    }
+    for (long i = 0; i < span; i++) {
+        float *at = base + ((from - cross + i + length) % length) * CHANNELS;
+        double into = i < cross ? (double)i / cross : i >= span - cross ? (double)(span - i) / cross : 1.0;
+        float keep = (float)cos(into * kPi / 2), take = (float)sin(into * kPi / 2);
+        at[0] = at[0] * keep + copy[i * CHANNELS] * take;
+        at[1] = at[1] * keep + copy[i * CHANNELS + 1] * take;
+    }
+    free(copy);
+    return true;
+}
+
 static int CompareFloats(const void *a, const void *b) {
     float x = *(const float *)a, y = *(const float *)b;
     return (x > y) - (x < y);
@@ -480,6 +510,8 @@ int16 *LoopRender(const RenderPlan *plan, bool (*stopping)(void)) {
     }
     for (long n = 0; n < length * CHANNELS; n++)
         base[n] += change[n] / kWindowSum;
+    for (int i = 0; i < plan->borrow_count; i++)
+        Borrow(base, length, plan->rate, &plan->borrows[i]);
     /* Copies read the recording around the one take, so they come before the end crosses over. */
     if (plan->clean && plan->take_count == 1) {
         const RenderTake *take = &plan->takes[0];

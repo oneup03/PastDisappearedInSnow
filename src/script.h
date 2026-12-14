@@ -8,12 +8,15 @@
 enum {
     OP_END = 0x02,
     OP_DEADLINE = 0x03,
+    OP_EVENT = 0x04,
     OP_LABEL = 0x05,
     OP_STRING = 0x06,
+    OP_SYNC_CLOCK = 0x07,  /* the clock time the scene starts at, in seconds */
     OP_NEWLINE = 0x0A,
     OP_TEXT_HOOK = 0x0D,  /* unused by the game; the translation path takes it over */
     OP_SPEED = 0x0C,
     OP_WAIT = 0x0E,
+    OP_NEXT_EVENT = 0x0F,  /* an event this many seconds after the last */
     OP_MENU = 0x14,
     OP_SPEAKER = 0x19,
     OP_1A = 0x1A,

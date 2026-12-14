@@ -90,3 +90,29 @@ class Voices(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WriteLines(unittest.TestCase):
+    def test_keeps_lines_written_by_hand(self):
+        import tempfile
+        text = "rate = 1.0\nfilter = 1.0000 5.0000\nfilter = 7.0000 7.5000 # by hand: a short one\n" + CUES
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            (root / "data" / "cues").mkdir(parents=True)
+            saved, fs.ROOT = fs.ROOT, root
+            try:
+                fs.write_lines("zen", fs.parse_cues("zen", text), [(10.0, 20.0)])
+            finally:
+                fs.ROOT = saved
+            lines = (root / "data" / "cues" / "zen.toml").read_text().splitlines()
+        filters = [line for line in lines if line.startswith("filter = ")]
+        self.assertEqual(filters, ["filter = 10.0000 20.0000", "filter = 7.0000 7.5000 # by hand: a short one"])
+        self.assertLess(lines.index(filters[-1]), next(i for i, line in enumerate(lines) if line.startswith("loop = ")))
+
+
+class Scripted(unittest.TestCase):
+    def test_everything_but_the_turns(self):
+        turns = [(10.0, 50.0), (50.2, 80.0), (81.0, 81.5), (120.0, 200.0)]
+        # The flicker at 50 doesn't make a stretch; the gap from 80 to 120 is one, across the short turn in it.
+        # Each runs on a little into the turn after it, as the recording does.
+        self.assertEqual(fs.scripted_stretches(turns, 230.0), [(0.0, 11.0), (80.0, 121.0), (200.0, 230.0)])

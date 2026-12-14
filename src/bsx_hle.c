@@ -146,16 +146,18 @@ static void WriteShot(const char *path) {
 }
 
 /* Development aid: PVS_TRACE_TEXT_SHOTS=<dir> saves the screen a moment after each string
- * finishes drawing, named by part and string, once each. */
+ * finishes drawing, named by part and string, once each, and logs the clock it finished at. */
 static char g_text_shot[64];
 static int g_text_shot_wait;
 
-void BsxTraceTextShot(const char *name) {
+void BsxTraceTextShot(const char *name, const uint8 *ram) {
     static int enabled = -1;
     if (enabled < 0)
         enabled = getenv("PVS_TRACE_TEXT_SHOTS") != NULL;
     if (!enabled)
         return;
+    fprintf(stderr, "[text] %s done at %02d:%02d.%02d\n", name, ram[WRAM_MINUTE], ram[WRAM_SECOND],
+            ram[WRAM_FRAME] * 100 / 60);
     snprintf(g_text_shot, sizeof(g_text_shot), "%s", name);
     g_text_shot_wait = 4;
 }
@@ -273,7 +275,7 @@ RecompReturn HleSoundPlayEffect(CpuState *cpu) {
     uint8 sound = cpu->ram[cpu->S + 5];
     uint8 queued = cpu->ram[WRAM_EFFECT_QUEUE];
     TraceSound(cpu->ram, "effect", sound);
-    if (!AudioRecordingCoversEffects(cpu->ram) && (queued == 0 || queued >= sound))
+    if (!AudioRecordingCoversEffect(cpu->ram, sound) && (queued == 0 || queued >= sound))
         cpu->ram[WRAM_EFFECT_QUEUE] = sound;
     cpu->S += 2;
     return RECOMP_RETURN_NORMAL;

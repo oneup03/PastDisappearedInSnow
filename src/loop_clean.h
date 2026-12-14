@@ -27,14 +27,24 @@ typedef struct CleanSounds {
 } CleanSounds;
 
 typedef struct CleanPlan {
+    bool runs;                          /* runs of typing: safe on any track, so every render gets it */
+    bool runs_lower;                    /* at the lower bar: for music, where it still finds nothing false */
+    bool runs_seeded;                   /* with it, where there are voices: only runs with a hit at the first bar */
+    const double *own;                  /* seconds in: moments that pass for typing but are the broadcast's own */
+    int own_count;
+    double piece_from, piece_round;     /* set a piece at a time: where it starts, and the loop's length or 0 */
     bool filter;                        /* the one-take filter */
     bool long_sounds;                   /* the long sounds, like the alarm: with the filter or alone */
     double copies[CLEAN_MOST_LAGS];     /* seconds to where the same music plays again exactly */
+    bool copy_bass[CLEAN_MOST_LAGS];    /* where it holds is judged on the bass, which typing hardly reaches */
     int copy_count;
     double bars[CLEAN_MOST_LAGS];       /* seconds to where its bars come round: alike, not the same */
     int bar_count;
     const CleanSounds *sounds;
 } CleanPlan;
+
+/* Whether the runs stage takes this sound off: a text sound, or one as short (the cursor's blips). */
+bool CleanTakesOffInRuns(const CleanSound *sound);
 
 /* Where the track repeats within its own recording: pitch by pitch, a moment that stands clearly
  * above its copy reads the copy, and one that briefly stands over its bars comes down to them.
@@ -42,7 +52,7 @@ typedef struct CleanPlan {
 bool CleanCopies(const CleanPlan *plan, float *audio, long samples, int rate, const Recording *from, double source,
                  const float *gain, bool (*stopping)(void));
 
-/* The filter and then the long sounds, all the way round the loop. False if it gave up. */
+/* Runs of typing, the filter and then the long sounds, all the way round the loop. False if it gave up. */
 bool CleanFilter(const CleanPlan *plan, float *audio, long samples, int rate, bool (*stopping)(void));
 
 /* The same over a stretch that plays once, from end to end. Nothing goes round, so the stretch

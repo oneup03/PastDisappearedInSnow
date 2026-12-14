@@ -27,11 +27,13 @@ enum {
     LAST_OPENING_EVENT_SECOND = 2,
     /* The game's script variable for "a timed event is playing out". */
     EVENT_RUNNING = 0xFF,
-    /* Select isn't used by the game. High byte of the pad word. */
-    PAD_HIGH_SELECT = 0x20,
+    /* START and SELECT move on: the game only reads START on its waiting screens, and never
+     * SELECT. High byte of the pad word. */
+    PAD_HIGH_MOVE_ON = 0x10 | 0x20,
     HOLD_NOTICE_FRAMES = 60 * 20,
     HOLD_NOTICE_MS = 5000,
     MAX_SCENES = 32,
+    MAX_STRETCHES = 128,
 };
 
 static PacingMode g_mode;
@@ -60,8 +62,65 @@ static bool SceneHasActions(int part, int scene) {
     return cache[scene] > 0;
 }
 
-bool PacingSceneHasActions(const uint8 *ram) {
+static bool CurrentSceneHasActions(const uint8 *ram) {
     return SceneHasActions(ram[WRAM_PVS_PART], WramRead16(ram, WRAM_SCENE_NUMBER));
+}
+
+/* Which parts of a scene's script are scripted and which are the player's. The script is laid
+ * out in stretches: the scene's opening starts at its event at +0s ($04), with the one at +2s
+ * ($0F); each timed event ($04) and the deadline ($03) start one, and so does each action the
+ * player can choose ($05). Only the actions are the player's. The game marks none of the rest
+ * as an event: $40 is $FF only while the screen changes, and clear again before anyone speaks. */
+typedef struct Stretch {
+    uint32 from;
+    bool scripted;
+} Stretch;
+
+typedef struct SceneLayout {
+    bool known;
+    int count;
+    uint32 end;
+    Stretch stretches[MAX_STRETCHES];
+} SceneLayout;
+
+static const SceneLayout *Layout(int part, int scene) {
+    static SceneLayout parts[PART_COUNT][MAX_SCENES];
+    SceneLayout *layout = &parts[part][scene];
+    if (!layout->known) {
+        layout->known = true;
+        ScriptItem item = {.next = ScriptScene(scene)};
+        do {
+            ScriptStep(item.next, &item);
+            bool scripted = item.op == OP_EVENT || item.op == OP_NEXT_EVENT || item.op == OP_DEADLINE;
+            if ((scripted || item.op == OP_LABEL) && layout->count < MAX_STRETCHES)
+                layout->stretches[layout->count++] = (Stretch){item.addr, scripted};
+        } while (item.op != OP_END);
+        layout->end = item.next;
+    }
+    return layout;
+}
+
+/* Whether the scene's window is running a scripted stretch of the scene. */
+static bool RunningScript(const uint8 *ram) {
+    int scene = WramRead16(ram, WRAM_SCENE_NUMBER);
+    uint16 pc = WramRead16(ram, WRAM_SCENE_WINDOW + WINDOW_PC);
+    if (scene <= 0 || scene >= MAX_SCENES || pc == 0xFFFF)
+        return false;
+    uint32 start = ScriptScene(scene), at = (uint32)ram[WRAM_SCENE_WINDOW + WINDOW_BANK] << 16 | pc;
+    uint16 back = WramRead16(ram, WRAM_SCENE_WINDOW + WINDOW_RETURN_PC);
+    if (back != 0xFFFF)
+        at = (start & 0xFF0000) | back;  /* in a speaker's name, which is in WRAM */
+    const SceneLayout *layout = Layout(ram[WRAM_PVS_PART], scene);
+    if (at >= layout->end)
+        return false;
+    bool scripted = false;  /* before the first stretch: not this scene's */
+    for (int i = 0; i < layout->count && layout->stretches[i].from <= at; i++)
+        scripted = layout->stretches[i].scripted;
+    return scripted;
+}
+
+bool PacingPlayersTurn(const uint8 *ram) {
+    return CurrentSceneHasActions(ram) && ram[WRAM_VAR_EVENT_STATE] != EVENT_RUNNING && !RunningScript(ram);
 }
 
 /* The soonest second, on the scene counter, at which anything is armed to happen.
@@ -106,7 +165,7 @@ static bool ShouldHold(uint8 *ram) {
     if (g_mode != PACING_UNLIMITED)
         return false;
     int scene = WramRead16(ram, WRAM_SCENE_NUMBER);
-    if (!PacingSceneHasActions(ram))
+    if (!CurrentSceneHasActions(ram))
         return false;
     int next = NextTimedSecond(ram);
     if (next <= LAST_OPENING_EVENT_SECOND)
@@ -117,7 +176,7 @@ static bool ShouldHold(uint8 *ram) {
     if (WramRead16(ram, WRAM_PVS_RELEASED_SCENE) == scene &&
         WramRead16(ram, WRAM_PVS_RELEASED_SECOND) == next)
         return false;
-    if (ram[WRAM_PAD1_PRESSED + 1] & PAD_HIGH_SELECT) {
+    if (ram[WRAM_PAD1_PRESSED + 1] & PAD_HIGH_MOVE_ON) {
         ram[WRAM_PVS_RELEASED_SCENE] = (uint8)scene;
         ram[WRAM_PVS_RELEASED_SCENE + 1] = (uint8)(scene >> 8);
         ram[WRAM_PVS_RELEASED_SECOND] = (uint8)next;
@@ -138,7 +197,7 @@ static bool ShouldHold(uint8 *ram) {
 bool PacingOnFrame(uint8 *ram) {
     g_holding = ShouldHold(ram);
     if (g_holding && g_notice_frames-- <= 0) {
-        snes_osd_push("Time stopped. SELECT: move on", HOLD_NOTICE_MS);
+        snes_osd_push("Time stopped. START: move on", HOLD_NOTICE_MS);
         g_notice_frames = HOLD_NOTICE_FRAMES;
     }
     return g_holding;
