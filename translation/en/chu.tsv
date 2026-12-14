@@ -155,7 +155,7 @@ chu:0229CE	draft	To use the cell phone, press this icon.	c1d3
 chu:022A09	draft	A cell phone.	7287	
 chu:022A26	draft	A patch of grass.{w}	47e7	
 chu:022A3A	draft	Important evidence or hints may be hidden in places like this, so look around all you can.	bdf7	
-chu:022AA6	draft	Oh, someone seems to be over there.	b831	
+chu:022AA6	draft	Oh, someone seems to be over there. 	b831	
 chu:022ACE	draft	Let's try calling them.{w}	59f2	
 chu:022AF0	draft	Press the "Call" icon that just appeared at the upper right.	f267	
 chu:022B34	draft	A patch of grass.	f5a0	
@@ -164,13 +164,13 @@ chu:022B74	draft	This is where the hat was lying in Part 1.{w}	2a6a
 chu:022B9C	draft	Did you manage to find it yourself?	65d2	
 chu:022BC9	draft	This road is where the famous "BS Detective Club" was filmed.{w}	1fee	
 chu:022C13	draft	Important evidence or hints may be hidden in places like this, so look around all you can.	bdf7	
-chu:022C7F	draft	Oh, someone seems to be over there.	b831	
+chu:022C7F	draft	Oh, someone seems to be over there. 	b831	
 chu:022CA7	draft	Let's try calling them.{w}	59f2	
 chu:022CC9	draft	Press the "Call" icon that just appeared at the upper right.	f267	
 chu:022D0D	draft	A road.	b9b7	
 chu:022D24	draft	A forest.{w}	519b	
 chu:022D34	draft	Important evidence or hints may be hidden in places like this, so look around all you can.	bdf7	
-chu:022DA0	draft	Oh, someone seems to be over there.	b831	
+chu:022DA0	draft	Oh, someone seems to be over there. 	b831	
 chu:022DC8	draft	Let's try calling them.{w}	59f2	
 chu:022DEA	draft	Press the "Call" icon that just appeared at the upper right.	f267	
 chu:022E2E	draft	A forest.	1958	
@@ -375,7 +375,7 @@ chu:026220	draft	Dirt and sand cover the stones, leaving them half buried.	5bd1
 chu:026272	draft	Almost no snow remains around here.	1fb3	
 chu:0262AC	draft	Oh, there's a strange amount of dirt on just this spot.{se:63}{w:90}	b50d	
 chu:0262F5	draft	Ayumi brushed the dirt away with her hand.{w}	8e32	
-chu:026319	draft	What's this!?{w:30}	1fb2	
+chu:026319	draft	What's this!? {w:30}	1fb2	
 chu:02633A	draft	It's a bloodstain!{se:53}{w:120}{w}	8ec0	
 chu:026355	draft	What, a bloodstain?{w}	25b0	
 chu:02636D	draft	It is a bloodstain, isn't it?{w}	5b7c	
@@ -1077,7 +1077,7 @@ chu:036BD1	draft	Masaru: 	9a13
 chu:036C2B	draft	Masaru: 	9a13	
 chu:036C36	draft	It seems my uncle got money from my dad and grandpa now and then.{w:90}	4f71	
 chu:036CC9	draft	Masaru: 	9a13	
-chu:036CD7	draft	Masaru! What are you doing?!	c765	
+chu:036CD7	draft	Masaru! What are you doing?! 	c765	
 chu:036D0C	draft	Oh, you again!{w:90}	ad97	
 chu:036D2E	draft	We're busy right now, so quit hanging around here!{w:30} Masaru, get back in and help!{w:90}	5e0d	
 chu:036D96	draft	Yeah, yeah, all right.{w:90}	101b	

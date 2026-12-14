@@ -125,7 +125,7 @@ kou:02217B	draft	To use the cell phone, press this icon.	8c2f
 kou:0221B8	draft	A cell phone.	7287	
 kou:0221D5	draft	A patch of grass.{w}	47e7	
 kou:0221E9	draft	Important evidence or hints may be hidden in places like this, so look around all you can.	bdf7	
-kou:022255	draft	Oh, someone seems to be over there.	b831	
+kou:022255	draft	Oh, someone seems to be over there. 	b831	
 kou:02227D	draft	Let's try calling them.{w}	59f2	
 kou:02229F	draft	Press the "Call" icon that just appeared at the upper right.	f267	
 kou:0222E3	draft	A patch of grass.	f5a0	
@@ -134,13 +134,13 @@ kou:022323	draft	This is where the hat was lying in Part 1.{w}	2a6a
 kou:02234B	draft	Did you manage to find it yourself?	65d2	
 kou:022378	draft	This road is where the famous "BS Detective Club" was filmed.{w}	1fee	
 kou:0223C2	draft	Important evidence or hints may be hidden in places like this, so look around all you can.	bdf7	
-kou:02242E	draft	Oh, someone seems to be over there.	b831	
+kou:02242E	draft	Oh, someone seems to be over there. 	b831	
 kou:022456	draft	Let's try calling them.{w}	59f2	
 kou:022478	draft	Press the "Call" icon that just appeared at the upper right.	f267	
 kou:0224BC	draft	A road.	b9b7	
 kou:0224D3	draft	A forest.{w}	519b	
 kou:0224E3	draft	Important evidence or hints may be hidden in places like this, so look around all you can.	bdf7	
-kou:02254F	draft	Oh, someone seems to be over there.	b831	
+kou:02254F	draft	Oh, someone seems to be over there. 	b831	
 kou:022577	draft	Let's try calling them.{w}	59f2	
 kou:022599	draft	Press the "Call" icon that just appeared at the upper right.	f267	
 kou:0225DD	draft	A forest.	1958	
@@ -742,7 +742,7 @@ kou:02B0BD	draft	I don't know what came after.{w:60} That's enough now, isn't it
 kou:02B0F5	draft	I'll be going now, too.{w}	aca9	
 kou:02B13F	draft	The expressway. It runs through the hills behind Yuga Hall, on the north side.	83a1	
 kou:02B17B	draft	The expressway.{w}	305f	
-kou:02B191	draft	Oh! The expressway!	3496	
+kou:02B191	draft	Oh! The expressway! 	3496	
 kou:02B1AD	draft	What ties the two cases together is the expressway.	c6c9	
 kou:02B1F7	draft	Building the expressway,{w:30} two village heads,{w:60} and corruption. That's it!	7eb6	
 kou:02B246	draft	What ties the two cases together is the expressway.	c6c9	
@@ -889,7 +889,7 @@ kou:02D211	draft	There's no need for that...{w:66}	74d4
 kou:02D252	draft	All of you...{s:1}	dce7	
 kou:02D294	draft	I'll kill you!{w:48}	253e	
 kou:02D2AC	draft	(It's no use!){w:60}	8f32	
-kou:02D2E2	draft	Ah!{w:42}{s:1}	1738	
+kou:02D2E2	draft	Ah! {w:42}{s:1}	1738	
 kou:02D312	draft	Aa{s:5}aa{s:6}aa{s:7}aa{s:8}ah!{w:18}{s:1}	7033	
 kou:02D37E	draft	Ayumi...{w:18}	3d12	
 kou:02D39F	draft	MOM!{s:1}{w:90}	ca5b	
@@ -927,7 +927,7 @@ kou:03B304	draft	...{w:60}	cc29
 kou:03B316	draft	She somehow made it back to the Tachibana house.{w:96} She was in her room, shaking, when your mother appeared...{w:72}	aab1	
 kou:03B38F	draft	Reiko,{w:60} what on earth happened?!{w:48}	a5cd	
 kou:03B3C0	draft	Aunt Toshie...{w:90} G-Gozo Kusano...{s:1}{w:90}	c699	
-kou:03B400	draft	Gozo Kusano...{w:54}	5ab7	
+kou:03B400	draft	Gozo Kusano... {w:54}	5ab7	
 kou:03B424	draft	I stabbed him!{w:210}	2f9c	
 kou:03B445	draft	I understand.{w:108}	ff26	
 kou:03B45D	draft	Reiko,{w:48}{s:4} wash your hands,{w:60} and forget all about this.{w:18}	843d	

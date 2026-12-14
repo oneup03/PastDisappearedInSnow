@@ -229,7 +229,26 @@ def lint(lang):
                 if missing:
                     print(f"{key}: no glyph for {''.join(sorted(missing))}")
                     problems += 1
+        problems += lint_run_ons(episode, done)
     print(f"{lang}: {problems} problems")
+    return problems
+
+
+def lint_run_ons(episode, done):
+    """Messages that carry on along the same row need a space between them. Which ones do
+    comes from the script's structure, so this needs the pack."""
+    try:
+        data = load_pack(episode)
+    except FileNotFoundError:
+        print(f"{episode}: pack not in {INPUTS}, so messages that run on weren't checked")
+        return 0
+    problems = 0
+    for before, after in sc.run_ons(data):
+        first, second = done.get(f"{episode}:{before:06X}"), done.get(f"{episode}:{after:06X}")
+        if first and second and sc.runs_together(first["text"], second["text"]):
+            print(f"{episode}:{after:06X} carries on the row from {episode}:{before:06X} with no space: "
+                  f"{first['text'][-30:]} | {second['text'][:30]}")
+            problems += 1
     return problems
 
 

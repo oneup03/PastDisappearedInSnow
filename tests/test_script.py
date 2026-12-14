@@ -80,6 +80,32 @@ class MessagesTest(unittest.TestCase):
         self.assertIn(("menu", "はい"), [(r.kind, r.text) for r in self.rows])
 
 
+class RunOnTest(unittest.TestCase):
+    """A message the next one carries on from, along the same row."""
+
+    def scene(self, *between):
+        return make_image([b"".join([op(sc.OP_SPEAKER, 0x34, 0x7A, 0xC0), AIUEO, op(sc.OP_NEWLINE), *between,
+                                     AIUEO, op(sc.OP_END)])])
+
+    def test_a_picture_between_carries_on(self):
+        image = self.scene(op(0x18, 0, 0, 0, 0, 0, 0), op(sc.OP_WAIT, 0x1E, 0x00))
+        first = sc.schedule(image)[0][0] + 4
+        self.assertEqual(sc.run_ons(image), [(first, first + len(AIUEO) + 1 + 7 + 3)])
+
+    def test_a_clear_or_a_jump_ends_the_row(self):
+        self.assertEqual(sc.run_ons(self.scene(op(sc.OP_CLEAR))), [])
+        self.assertEqual(sc.run_ons(self.scene(op(sc.OP_RETURN))), [])
+        self.assertEqual(sc.run_ons(self.scene(op(sc.OP_NEWLINE))), [])
+
+    def test_words_need_a_space_between(self):
+        self.assertTrue(sc.runs_together("over there.", "Let's go.{w}"))
+        self.assertTrue(sc.runs_together("Gozo Kusano...{w:54}", "I stabbed him!"))
+        self.assertFalse(sc.runs_together("over there. ", "Let's go."))
+        self.assertFalse(sc.runs_together("Ah! {w:42}{s:1}", "Aaah!"))
+        self.assertFalse(sc.runs_together("over there.{n}", "Let's go."))
+        self.assertFalse(sc.runs_together("这是！？{w:30}", "是血迹！"))
+
+
 class LayoutTest(unittest.TestCase):
     FONT = {ord(c): 6 for c in "abcdefghijklmnopqrstuvwxyz "}
 

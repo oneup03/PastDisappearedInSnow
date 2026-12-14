@@ -237,6 +237,45 @@ def messages(data):
     return rows
 
 
+# After any of these the next text can't carry on from where a message left off: the window
+# is cleared, a row or a menu starts, or the script jumps, returns or moves on.
+ENDS_ROW = {OP_RETURN, OP_RETURN_MENU, OP_END, OP_DEADLINE, OP_EVENT, OP_LABEL, OP_NEWLINE, OP_CLEAR,
+            OP_NEXT_EVENT, OP_GOTO, OP_IDLE, OP_MENU, OP_SCENE}
+
+
+def run_ons(data):
+    """Pairs of message addresses where the second is drawn on from where the first left off,
+    on the same row, with only pictures, sounds or waits between them. The Japanese needs no
+    space there, and often ends the first with a newline that a translation may drop."""
+    pairs = []
+    for addr, _ in schedule(data):
+        previous, first, broken = None, None, True
+        for item in walk(data, addr):
+            if isinstance(item, Text):
+                if first is None:
+                    first = item.addr
+                    if not broken:
+                        pairs.append((previous, first))
+                continue
+            if first is not None and item.op in INLINE:
+                continue
+            if first is not None:
+                previous, first, broken = first, None, False
+            if item.op in ENDS_ROW:
+                broken = True
+    return pairs
+
+
+def runs_together(before, after):
+    """Whether two messages drawn one after the other on the same row join two words with no
+    space between them. Text with no spaces, such as Chinese, never does."""
+    before, after = KEPT_TAG.sub("", before), KEPT_TAG.sub("", after)
+    if not before or not after or before.endswith(("{n}", "{c}")) or after.startswith(("{n}", "{c}")):
+        return False
+    last, first = before[-1], after[0]
+    return not (last.isspace() or first.isspace() or is_wide(last) or is_wide(first))
+
+
 # Text layout, as src/text.c does it.
 CELL_PIXELS = 6
 WINDOW_COLS = 38
