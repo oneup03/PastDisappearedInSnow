@@ -515,6 +515,8 @@ int16 *LoopRender(const RenderPlan *plan, bool (*stopping)(void)) {
     /* Copies read the recording around the one take, so they come before the end crosses over. */
     if (plan->clean && plan->take_count == 1) {
         const RenderTake *take = &plan->takes[0];
+        if (plan->clean->copy_count && !CleanRuns(plan->clean, base, length, plan->rate, stopping))
+            goto done;
         if (!CleanCopies(plan->clean, base, length, plan->rate, take->from, take->source + take->phase, take->gain, stopping))
             goto done;
     }

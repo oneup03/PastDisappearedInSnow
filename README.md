@@ -44,9 +44,9 @@ you want the audio.
   bleed through, mostly a faint beep or a door or footstep sound.
   [docs/AUDIO_STATUS.md](docs/AUDIO_STATUS.md) lists where each track stands.
 - **Voices stay as broadcast.** Dialogue is never cut. Where the story plays out on its own,
-  you hear the broadcast, with the original player's typing and button presses taken off: the
-  game makes those sounds itself, in step with its own text and your own presses. The alarm
-  that opens a timed event and the short jingles still come from the recording.
+  you hear the broadcast, with the original game's typing, button presses, alarm and jingles
+  taken off: the game makes those sounds itself, in step with its own text and your own
+  presses. A few longer effects still come from the recording.
 - **Music follows the scene, not always the broadcast.** While a scene's dialogue or a timed
   event plays, you hear the broadcast as it was. In your turn you hear the scene's own music,
   even where the broadcast carried the last scene's music on (in Part 1, 30:08 to 30:45), so the

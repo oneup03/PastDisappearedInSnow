@@ -1238,6 +1238,19 @@ static const double kRunApart = 0.03, kRunWithin = 0.36;    /* between hits, and
 static const double kRunHalf = 0.018, kRunLowestHz = 250.0, kRunLongCore = 0.02;
 static const double kRunBlip = 0.03;                        /* a sound that isn't text counts if it's no longer */
 static const float kRunNarrow = 6, kRunOver = 6;
+/* Taking a hit off: the sound's own pitches come down to what they hold in the gaps, to within
+ * kRunTight, where they stay above that for as long as a hit's top lasts; any other pitch only
+ * where it stands kRunOver above it, and only for a hit that was found. A step with a neighbour
+ * each side is one within kRunStrongDb of the sound's strongest. A blip rings on after its core, so
+ * its gap after starts where the ring ends, kRunPad on. */
+static const float kRunTight = 2, kRunStrongDb = -20;
+static const double kRunPad = 0.004;
+/* A hit starts with a click and a text sound ends with one: every pitch at once, for a moment. For
+ * kRunEdge either side of each, no pitch stays above the most it reaches in the gaps, kRunClear
+ * clear of the hit so that the click isn't in what it's measured against. */
+static const double kRunEdge = 0.006, kRunClear = 0.004;
+static const double kRunTail = 0.008;                       /* how far past its ends a hit shows, through the window */
+static const float kRunLevel = 1;                           /* dB: a hit's score is level across its middle to within this */
 /* How far out a hit's main pitch stands, another of its pitches with it, the main pitch alone, and a
  * hit with no run round it. The first bar finds nothing in narration; the lower one finds a hit or
  * two in three minutes of it and still nothing in music, so it's for renders that are music. */
@@ -1253,11 +1266,30 @@ static const float kRunWeakestDb = -15;                     /* a pitch this far 
 
 bool CleanTakesOffInRuns(const CleanSound *sound) { return sound->typing || sound->core <= kRunBlip; }
 
+const CleanWide *CleanWideOf(const CleanSounds *set, const char *name) {
+    for (int i = 0; i < set->wide_count; i++) {
+        if (strcmp(set->wides[i].name, name) == 0)
+            return &set->wides[i];
+    }
+    return NULL;
+}
+
+const CleanTracked *CleanTrackedOf(const CleanSounds *set, const char *name) {
+    for (int i = 0; i < set->tracked_count; i++) {
+        if (strcmp(set->tracked[i].name, name) == 0)
+            return &set->tracked[i];
+    }
+    return NULL;
+}
+
 typedef struct Hit {
     long frame;
     float score;
     int order;
     bool typing;
+    bool known;              /* from a cue: it comes off without being judged */
+    const CleanSound *sound; /* what was found, or NULL for a cue */
+    const CleanWide *wide;   /* the whole of it, if that's listed */
 } Hit;
 
 static int HitByScore(const void *a, const void *b) {
@@ -1284,25 +1316,48 @@ static inline float RunLevel(const Runs *r, long f, int b) {
     return r->level[f * r->bins + b];
 }
 
-/* What a pitch holds in the gap one side of a frame: the median from `near` to `far` frames away. */
-static float RunGap(const Runs *r, long f, int b, int side) {
+/* What a pitch holds in the gap one side of a frame: the median from `near` to `far` frames away,
+ * where the gap after starts `after` frames on (a blip's ring). */
+static float RunGap(const Runs *r, long f, int b, int side, int after) {
     float v[64];
     int count = 0;
+    const int shift = side > 0 && after > r->near ? after - r->near : 0;
     for (int d = r->near; d <= r->far && count < 64; d++)
-        v[count++] = RunLevel(r, f + side * d, b);
+        v[count++] = RunLevel(r, f + side * (d + shift), b);
     return Median(v, count);
 }
 
 /* How far a pitch stands out of the gaps either side for as long as a hit's top lasts, or nothing
  * if the pitches around it are up as well: a drum or a consonant lifts them all. */
-static float RunStands(const Runs *r, long f, int b, int top) {
+static float RunStands(const Runs *r, long f, int b, int top, int after) {
     float hold = RunLevel(r, f, b);
     for (int d = -top; d <= top; d++)
         hold = fminf(hold, RunLevel(r, f + d, b));
     float around[4] = {RunLevel(r, f, b - 4), RunLevel(r, f, b - 3), RunLevel(r, f, b + 3), RunLevel(r, f, b + 4)};
     if (hold - Median(around, 4) < kRunNarrow)
         return -99.0f;
-    return hold - fmaxf(RunGap(r, f, b, -1), RunGap(r, f, b, 1));
+    return hold - fmaxf(RunGap(r, f, b, -1, after), RunGap(r, f, b, 1, after));
+}
+
+/* The most a pitch reaches in the gap one side of a frame, from `clear` frames further out than the
+ * gap starts. */
+static float RunGapMost(const Runs *r, long f, int b, int side, int after, int clear) {
+    float most = -INFINITY;
+    const int shift = side > 0 && after > r->near ? after - r->near : 0;
+    for (int d = r->near + clear; d <= r->far; d++)
+        most = fmaxf(most, RunLevel(r, f + side * (d + shift), b));
+    return most;
+}
+
+/* How many frames after a hit's middle its sound is over: half a hit for a text sound, and to the
+ * end of its ring for a blip. */
+static int RunAfter(const CleanSound *sound, const CleanWide *wide, int half, double per_second) {
+    if (sound && sound->typing)
+        return half;
+    const double ring = wide ? wide->ring : sound ? sound->core : 0.0;
+    const double core = sound ? sound->core : ring < kRunBlip ? ring : kRunBlip;
+    const int after = RoundHalfEven((ring - core / 2 + kRunPad) * per_second);
+    return after > half ? after : half;
 }
 
 static bool RunsPiece(const CleanPlan *plan, const float *x, long count, int rate, float *y) {
@@ -1321,11 +1376,12 @@ static bool RunsPiece(const CleanPlan *plan, const float *x, long count, int rat
     float *score = (float *)malloc(sizeof(float) * (size_t)frames);
     float *gain = NULL, *magnitude = (float *)malloc(sizeof(float) * (size_t)bins * 3);
     bool *taken = (bool *)calloc((size_t)frames, sizeof(bool)), *touched = (bool *)calloc((size_t)frames, sizeof(bool));
+    bool *mine = (bool *)calloc((size_t)bins, sizeof(bool));
     Cx *buffer = (Cx *)malloc(sizeof(Cx) * (size_t)n);
     Hit *hits = NULL;
     long hit_count = 0, hit_room = 0;
     bool ok = false;
-    if (!level || !score || !magnitude || !taken || !touched || !buffer)
+    if (!level || !score || !magnitude || !taken || !touched || !mine || !buffer)
         goto done;
     r.level = level;
     for (long f = 0; f < frames; f++) {
@@ -1353,14 +1409,16 @@ static bool RunsPiece(const CleanPlan *plan, const float *x, long count, int rat
         if (!pitches)
             continue;
         const int top = sound->core > kRunLongCore ? 2 : 1;
+        const CleanWide *wide = CleanWideOf(plan->sounds, sound->name);
+        const int after = RunAfter(sound, wide, half, per_second);
         for (long f = 0; f < frames; f++) {
             /* The main pitch, and one more with it; or the main pitch alone, further out. */
-            const float main = RunStands(&r, f, pitch[0], top);
+            const float main = RunStands(&r, f, pitch[0], top, after);
             score[f] = main - (bar.single - bar.stands);
             if (main < bar.stands)
                 continue;
             for (int k = 1; k < pitches && score[f] != main; k++) {
-                if (RunStands(&r, f, pitch[k], top) >= bar.second)
+                if (RunStands(&r, f, pitch[k], top, after) >= bar.second)
                     score[f] = main;
             }
         }
@@ -1380,7 +1438,31 @@ static bool RunsPiece(const CleanPlan *plan, const float *x, long count, int rat
                     goto done;
                 hits = grown;
             }
-            hits[hit_count++] = (Hit){t, score[t], order++, sound->typing};
+            /* A hit shows much the same for a few frames: its middle is the middle of those. */
+            long from = t, to = t;
+            while (from > lo && score[from - 1] >= score[t] - kRunLevel)
+                from--;
+            while (to + 1 < hi && score[to + 1] >= score[t] - kRunLevel)
+                to++;
+            hits[hit_count++] = (Hit){(from + to) / 2, score[t], order++, sound->typing, false, sound, wide};
+        }
+    }
+    /* What's known to be there, from the cues: ahead of anything found at the same moment. */
+    for (int i = 0; i < plan->cue_count; i++) {
+        const CleanWide *wide = CleanWideOf(plan->sounds, plan->cues[i].name);
+        /* Round a loop, a piece has a little of the loop's other end: the cue may be in that. */
+        for (int turn = plan->piece_round > 0 ? -1 : 0; wide && turn <= (plan->piece_round > 0 ? 1 : 0); turn++) {
+            const double at = (plan->cues[i].at + turn * plan->piece_round - plan->piece_from) * rate;
+            if (at < 0 || at >= count)
+                continue;
+            if (hit_count == hit_room) {
+                hit_room = hit_room ? hit_room * 2 : 1024;
+                Hit *grown = (Hit *)realloc(hits, sizeof(Hit) * (size_t)hit_room);
+                if (!grown)
+                    goto done;
+                hits = grown;
+            }
+            hits[hit_count++] = (Hit){RoundHalfEven((at + n / 2.0) / hop), 1e9f, order++, false, true, NULL, wide};
         }
     }
     /* One hit a moment, the best fit; then only those in a run, or far enough out alone. */
@@ -1400,8 +1482,7 @@ static bool RunsPiece(const CleanPlan *plan, const float *x, long count, int rat
         goto done;
     for (size_t i = 0; i < (size_t)frames * (size_t)bins; i++)
         gain[i] = 1.0f;
-    const float over = powf(10.0f, kRunOver / 20);
-    float *left = magnitude + bins, *right = magnitude + 2 * bins;
+    const float over = powf(10.0f, kRunOver / 20), tight = powf(10.0f, kRunTight / 20);
     long first_near = 0;
     for (long i = 0; i < kept; i++) {
         const long t = hits[i].frame;
@@ -1414,11 +1495,11 @@ static bool RunsPiece(const CleanPlan *plan, const float *x, long count, int rat
         for (long j = first_near; j < kept && hits[j].frame <= t + within; j++)
             best = fmaxf(best, hits[j].score);
         const bool run = hits[i].typing && others >= 2 && (!plan->runs_seeded || best >= kRunBar.stands);
-        if (!run && hits[i].score < (plan->runs_seeded ? kRunBar.lone : bar.lone))
+        if (!hits[i].known && !run && hits[i].score < (plan->runs_seeded ? kRunBar.lone : bar.lone))
             continue;
         /* A trill of the birdsong, say: it's there at the same moment in every recording. */
         bool own = false;
-        for (int j = 0; j < plan->own_count && !own; j++) {
+        for (int j = 0; j < plan->own_count && !own && !hits[i].known; j++) {
             double apart_by = fabs(plan->piece_from + (t * hop - n / 2.0) / rate - plan->own[j]);
             if (plan->piece_round > 0)
                 apart_by = fabs(remainder(apart_by, plan->piece_round));
@@ -1426,21 +1507,76 @@ static bool RunsPiece(const CleanPlan *plan, const float *x, long count, int rat
         }
         if (own)
             continue;
-        /* The level across the gaps: what each pitch holds in the gap either side, straight across. */
-        for (int b = lowest; b < bins; b++) {
-            left[b] = powf(10.0f, RunGap(&r, t, b, -1) / 20);
-            right[b] = powf(10.0f, RunGap(&r, t, b, 1) / 20);
-        }
-        const long a = t - half > 0 ? t - half : 0, e = t + half < frames - 1 ? t + half : frames - 1;
-        for (long u = a; u <= e; u++) {
-            const float w = (float)(u - a + 1) / (float)(e - a + 2);
-            for (int b = lowest; b < bins; b++) {
-                const float across = left[b] + (right[b] - left[b]) * w, now = powf(10.0f, level[u * bins + b] / 20);
-                if (now > across * over && across / (now + 1e-12f) < gain[u * bins + b])
-                    gain[u * bins + b] = across / (now + 1e-12f);
+        /* Which pitches are the sound's own: each step it reaches, and for a strong one its neighbours. */
+        const CleanWide *wide = hits[i].wide;
+        memset(mine, 0, sizeof(bool) * (size_t)bins);
+        if (wide) {
+            for (int k = 0; k < wide->count; k++) {
+                const int b = RoundHalfEven(wide->hz[k] * n / rate), reach = wide->db[k] >= kRunStrongDb ? 1 : 0;
+                for (int c = b - reach < 1 ? 1 : b - reach; c <= b + reach && c < bins; c++)
+                    mine[c] = true;
             }
-            touched[u] = true;
+        } else if (hits[i].sound) {
+            for (int k = 0; k < hits[i].sound->count; k++) {
+                const int b = RoundHalfEven(hits[i].sound->hz[k] * n / rate);
+                for (int c = b - 1 < lowest ? lowest : b - 1; c <= b + 1 && c < bins; c++)
+                    mine[c] = true;
+            }
         }
+        /* What each pitch holds in the gap either side: the higher of the two, so that a note that
+         * starts or stops under the hit keeps its edge. */
+        const int after = RunAfter(hits[i].sound, wide, half, per_second);
+        const long a = t - half > 0 ? t - half : 0, e = t + after < frames - 1 ? t + after : frames - 1;
+        const int top = (wide ? wide->ring : hits[i].sound->core) > kRunLongCore ? 2 : 1;
+        const bool text = hits[i].sound ? hits[i].sound->typing : wide && wide->ring <= kRunBlip + kRunPad;
+        const double length = text ? (wide ? wide->ring : hits[i].sound->core)
+                                   : hits[i].sound ? hits[i].sound->core : fmin(wide->ring, kRunBlip);
+        const int to_edge = RoundHalfEven(length / 2 * per_second), tail = RoundHalfEven(kRunTail * per_second);
+        const long own_a = t - to_edge - tail < a ? (t - to_edge - tail > 0 ? t - to_edge - tail : 0) : a;
+        const long own_e = text && t + to_edge + tail > e ? (t + to_edge + tail < frames - 1 ? t + to_edge + tail : frames - 1) : e;
+        for (int b = 1; b < bins; b++) {
+            /* Its own pitches, where they stay up for as long as a hit's top lasts; and for a hit that
+             * was found, any other pitch that stands well over the gaps. One that's only known may
+             * have a drum or a consonant on it, which is not the hit's. */
+            if (!mine[b] && (b < lowest || hits[i].known))
+                continue;
+            const float holds_db = fmaxf(RunGap(&r, t, b, -1, after), RunGap(&r, t, b, 1, after));
+            bool own = mine[b];
+            if (own) {
+                float stays = RunLevel(&r, t, b);
+                for (int d = -top; d <= top; d++)
+                    stays = fminf(stays, RunLevel(&r, t + d, b));
+                own = stays > holds_db + kRunTight;
+            }
+            /* One of its own that doesn't stay up is as any other pitch: for a found hit, down where it's well over. */
+            if (!own && (b < lowest || hits[i].known))
+                continue;
+            const float holds = powf(10.0f, holds_db / 20);
+            const float most = holds * (own ? tight : over);
+            /* One of its own pitches for a little longer: through the window a hit reaches past its ends. */
+            for (long u = own ? own_a : a; u <= (own ? own_e : e); u++) {
+                const float now = powf(10.0f, level[u * bins + b] / 20);
+                if (now > most && holds / (now + 1e-12f) < gain[u * bins + b])
+                    gain[u * bins + b] = holds / (now + 1e-12f);
+            }
+        }
+        /* The click it starts with, and for a text sound the one it ends with. */
+        const int edge = RoundHalfEven(kRunEdge * per_second), clear = RoundHalfEven(kRunClear * per_second);
+        for (int b = 1; b < bins; b++) {
+            const float most = powf(10.0f, fmaxf(RunGapMost(&r, t, b, -1, after, clear), RunGapMost(&r, t, b, 1, after, clear)) / 20);
+            for (int side = -1; side <= (text ? 1 : -1); side += 2) {
+                for (long u = t + side * to_edge - edge; u <= t + side * to_edge + edge; u++) {
+                    if (u < 0 || u >= frames)
+                        continue;
+                    const float now = powf(10.0f, level[u * bins + b] / 20);
+                    if (now > most && most / (now + 1e-12f) < gain[u * bins + b])
+                        gain[u * bins + b] = most / (now + 1e-12f);
+                    touched[u] = true;
+                }
+            }
+        }
+        for (long u = own_a; u <= own_e; u++)
+            touched[u] = true;
     }
     for (long f = 0; f < frames; f++) {
         if (!touched[f])
@@ -1474,6 +1610,7 @@ done:
     free(magnitude);
     free(taken);
     free(touched);
+    free(mine);
     free(buffer);
     free(hits);
     return ok;
@@ -1683,6 +1820,142 @@ done:
     return ok;
 }
 
+/* ---- sounds known to be there, by their tracks ---------------------------------------------- */
+
+/* A longer sound the game asks for at a known moment: the alarm, a jingle. Its tracks say which
+ * pitches it holds and when, and how loud each is beside the others; how loud the whole sound is on
+ * this recording is read off the tracks that stand clear of the pitches beside them, and then each
+ * track's share comes off in power (a short sound's clear tracks each by their own reading): a note of the music at a track's pitch that is louder than the
+ * sound stays nearly as it was. It goes no lower than the pitches beside it are at; or, for a short
+ * sound, than its pitch held just before the sound or just after, whichever is the less: the music's
+ * own level there, unless another sound is on one side. A sound that can't be seen is left. */
+static const double kTrackPad = 0.016, kTrackNear = 0.02, kTrackFar = 0.06, kTrackBrief = 0.5;
+static const float kTrackFitDb = -25, kTrackClear = 2.0f, kTrackMargin = 1.25f, kTrackLeast = 0.89f;
+static const double kTrackFitShare = 25;      /* percent: the reading taken as the sound alone */
+static const float kTrackLobe[3] = {1.0f, 0.85f, 0.2f};  /* a pitch's share in its own bin and the two either side */
+enum { TRACK_REACH = 2, TRACK_BESIDE = 4, TRACK_BESIDE_FAR = 6, TRACK_MOST = 256 };
+
+static float TrackHeld(const float *mag, long frames, int bins, long from, long to, int c) {
+    float v[32];
+    int count = 0;
+    for (long f = from; f <= to && count < 32; f++) {
+        const long at = f < 0 ? 0 : f >= frames ? frames - 1 : f;
+        v[count++] = mag[at * bins + c];
+    }
+    return count ? Median(v, count) : 0.0f;
+}
+
+/* What the pitches beside one are at: the middle of those from TRACK_BESIDE to TRACK_BESIDE_FAR bins either side. */
+static float TrackBeside(const float *row, int middle) {
+    float beside[2 * (TRACK_BESIDE_FAR - TRACK_BESIDE + 1)];
+    int m = 0;
+    for (int d = TRACK_BESIDE; d <= TRACK_BESIDE_FAR; d++) {
+        beside[m++] = row[middle - d];
+        beside[m++] = row[middle + d];
+    }
+    return Median(beside, m);
+}
+
+static bool TracksPiece(const CleanPlan *plan, const float *x, long count, int rate, float *y) {
+    memcpy(y, x, sizeof(float) * (size_t)(count * CHANNELS));
+    const Plan *p = PlanFor(1024 * rate / TOOL_RATE);
+    if (!p)
+        return false;
+    const int n = p->n, hop = n / 8, bins = n / 2 + 1;
+    const long frames = (count + n) / hop + 1;
+    const double fps = (double)rate / hop;
+    const long near = lround(kTrackNear * fps), far = lround(kTrackFar * fps);
+    float *mag = NULL, *gain = NULL, *values = NULL;
+    Cx *buffer = NULL;
+    bool ok = true;
+    for (int i = 0; i < plan->cue_count; i++) {
+        const CleanTracked *sound = CleanTrackedOf(plan->sounds, plan->cues[i].name);
+        const double start = (plan->cues[i].at - plan->piece_from) * rate;
+        if (!sound || CleanWideOf(plan->sounds, plan->cues[i].name) || start < -4.0 * rate || start >= count)
+            continue;
+        if (!mag) {
+            mag = (float *)malloc(sizeof(float) * (size_t)frames * (size_t)bins);
+            gain = (float *)malloc(sizeof(float) * (size_t)frames * (size_t)bins);
+            values = (float *)malloc(sizeof(float) * (size_t)(frames + TRACK_MOST));
+            buffer = (Cx *)malloc(sizeof(Cx) * (size_t)n);
+            if (!mag || !gain || !values || !buffer) {
+                ok = false;
+                break;
+            }
+            for (long f = 0; f < frames; f++)
+                MidSpectrum(p, x, count, f * hop - n, p->hann, buffer, mag + f * bins, bins);
+            for (size_t k = 0; k < (size_t)frames * (size_t)bins; k++)
+                gain[k] = 1.0f;
+        }
+        /* How loud the sound is here: each strong track's level over the pitches beside it, against
+         * its level in the sound. Music at a track's pitch only adds, so the lower readings are it. */
+        float *level = values + frames;
+        float own_level[TRACK_MOST];  /* each track's own reading, or 0 if it doesn't stand clear */
+        int levels = 0;
+        float length = 0;
+        for (int k = 0; k < sound->count; k++) {
+            const CleanTrack *track = &sound->tracks[k];
+            const int middle = RoundHalfEven(track->hz * n / rate);
+            length = fmaxf(length, track->to);
+            if (k < TRACK_MOST)
+                own_level[k] = 0;
+            const long a = lround((start + track->from * rate + n / 2.0) / hop), e = lround((start + track->to * rate + n / 2.0) / hop);
+            if (track->db < kTrackFitDb || a < 0 || e >= frames || e <= a || middle - TRACK_BESIDE_FAR < 1 || middle + TRACK_BESIDE_FAR >= bins)
+                continue;
+            long clear = 0;
+            for (long u = a; u <= e; u++) {
+                const float *row = mag + u * bins, beside = TrackBeside(row, middle);
+                const float top = fmaxf(row[middle], fmaxf(row[middle - 1], row[middle + 1]));
+                if (top > beside * kTrackClear)
+                    values[clear++] = sqrtf(top * top - beside * beside);
+            }
+            if (clear * 2 > e - a && levels < TRACK_MOST && k < TRACK_MOST) {
+                own_level[k] = Median(values, (int)clear);
+                level[levels++] = own_level[k] / powf(10.0f, track->db / 20);
+            }
+        }
+        if (levels < 2)
+            continue;
+        const float loud = Percentile(level, levels, kTrackFitShare) * kTrackMargin;
+        const bool brief = length < kTrackBrief;
+        const long first = lround((start + n / 2.0) / hop), last = lround((start + length * rate + n / 2.0) / hop);
+        for (int k = 0; k < sound->count; k++) {
+            const CleanTrack *track = &sound->tracks[k];
+            const int middle = RoundHalfEven(track->hz * n / rate);
+            const long a = lround((start + (track->from - kTrackPad) * rate + n / 2.0) / hop);
+            const long e = lround((start + (track->to + kTrackPad) * rate + n / 2.0) / hop);
+            if (e < 0 || a >= frames || middle - TRACK_BESIDE_FAR < 1 || middle + TRACK_BESIDE_FAR >= bins)
+                continue;
+            /* A recording's tone isn't the chip's: a short sound's track that stands clear goes by its
+             * own reading, as nothing but another sound is likely on it; a long one's may have the
+             * music on it, so it goes by the sound's level and its share of that. */
+            const float share = brief && k < TRACK_MOST && own_level[k] > 0 ? own_level[k] * kTrackMargin
+                                                                              : loud * powf(10.0f, track->db / 20);
+            for (int d = -TRACK_REACH; d <= TRACK_REACH; d++) {
+                const int c = middle + d;
+                const float mine = share * kTrackLobe[abs(d)];
+                /* A short sound: what this pitch holds just before the whole sound, or just after it. */
+                const float own = !brief ? 0.0f : fminf(TrackHeld(mag, frames, bins, first - far, first - near, c),
+                                                         TrackHeld(mag, frames, bins, last + near, last + far, c));
+                for (long u = a < 0 ? 0 : a; u <= e && u < frames; u++) {
+                    const float *row = mag + u * bins, now = row[c];
+                    const float holds = brief ? own : TrackBeside(row, middle);
+                    const float left = now * now - mine * mine, to = left > holds * holds ? sqrtf(left) : holds;
+                    if (to < now * kTrackLeast && to / (now + 1e-12f) < gain[u * bins + c])
+                        gain[u * bins + c] = to / (now + 1e-12f);
+                }
+            }
+        }
+    }
+    if (ok && gain)
+        ApplyGains(p, x, count, gain, bins, frames, hop, y);
+    free(mag);
+    free(gain);
+    free(values);
+    free(buffer);
+    return ok;
+}
+
 /* ---- round the loop, a piece at a time ------------------------------------------------------- */
 
 typedef bool (*Piece)(const CleanPlan *plan, const float *x, long count, int rate, float *y);
@@ -1753,6 +2026,9 @@ static bool FilterAll(const CleanPlan *plan, float *audio, long samples, int rat
         return true;
     if (plan->runs && plan->sounds->count && !InPieces(RunsPiece, plan, audio, samples, rate, round, stopping))
         return false;
+    /* After the typing is off: a tracked sound is judged against what its pitches hold beside it. */
+    if (plan->cue_count && plan->sounds->tracked_count && !InPieces(TracksPiece, plan, audio, samples, rate, round, stopping))
+        return false;
     if (plan->filter && plan->sounds->count && !InPieces(FilterPiece, plan, audio, samples, rate, round, stopping))
         return false;
     if (plan->long_sounds && plan->sounds->long_count && !InPieces(LongPiece, plan, audio, samples, rate, round, stopping))
@@ -1761,6 +2037,12 @@ static bool FilterAll(const CleanPlan *plan, float *audio, long samples, int rat
     if (plan->runs && plan->sounds->count && (plan->filter || plan->long_sounds))
         return InPieces(RunsPiece, plan, audio, samples, rate, round, stopping);
     return true;
+}
+
+bool CleanRuns(const CleanPlan *plan, float *audio, long samples, int rate, bool (*stopping)(void)) {
+    if (!plan->runs || !plan->sounds || !plan->sounds->count || (rate * 1024) % TOOL_RATE || samples < 2)
+        return true;
+    return InPieces(RunsPiece, plan, audio, samples, rate, true, stopping);
 }
 
 bool CleanFilter(const CleanPlan *plan, float *audio, long samples, int rate, bool (*stopping)(void)) {

@@ -2,10 +2,11 @@
  *
  *   cc -O2 -Isrc -Iminimp3 -Isnesrecomp/runner/src tools/analysis/clean/clean_file.c src/loop_clean.c \
  *      src/audio_reader.c -lm -o local/clean_file
- *   local/clean_file <part> <rate> <in.f32> <out.f32> [runs][,lower|,seeded][,filter][,long] [round]
+ *   local/clean_file <part> <rate> <in.f32> <out.f32> [runs][,lower|,seeded][,filter][,long] [round|once] [cues]
  *
- * Audio is interleaved stereo float32. `round` treats it as a loop. Run from the repository root:
- * the sounds come from data/cues/sounds.toml. */
+ * Audio is interleaved stereo float32. `round` treats it as a loop. `cues` is a file of
+ * "<seconds in> <sound>" lines: sounds known to be there. Run from the repository root: the sounds
+ * come from data/cues/sounds.toml. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,37 @@ static void ReadSounds(const char *part, CleanSounds *set) {
         int used = 0;
         if (sscanf(line, "%7s = %7s %7s %lf%n", kind, key, sound.name, &sound.core, &used) != 4 || strcmp(key, part) != 0)
             continue;
+        if (strcmp(kind, "pitches") == 0) {
+            set->wides = (CleanWide *)realloc(set->wides, sizeof(CleanWide) * (size_t)(set->wide_count + 1));
+            CleanWide *wide = &set->wides[set->wide_count++];
+            memset(wide, 0, sizeof(*wide));
+            snprintf(wide->name, sizeof(wide->name), "%s", sound.name);
+            wide->ring = sound.core;
+            const char *next = line + used;
+            float step_hz, step_db;
+            int read;
+            while (wide->count < CLEAN_STEPS && sscanf(next, "%f:%f%n", &step_hz, &step_db, &read) == 2) {
+                next += read;
+                wide->hz[wide->count] = step_hz;
+                wide->db[wide->count++] = step_db;
+            }
+            continue;
+        }
+        if (strcmp(kind, "track") == 0) {
+            float to, track_hz, track_db;
+            if (sscanf(line + used, "%f %f %f", &to, &track_hz, &track_db) != 3)
+                continue;
+            CleanTracked *tracked = (CleanTracked *)CleanTrackedOf(set, sound.name);
+            if (!tracked) {
+                set->tracked = (CleanTracked *)realloc(set->tracked, sizeof(CleanTracked) * (size_t)(set->tracked_count + 1));
+                tracked = &set->tracked[set->tracked_count++];
+                memset(tracked, 0, sizeof(*tracked));
+                snprintf(tracked->name, sizeof(tracked->name), "%s", sound.name);
+            }
+            tracked->tracks = (CleanTrack *)realloc(tracked->tracks, sizeof(CleanTrack) * (size_t)(tracked->count + 1));
+            tracked->tracks[tracked->count++] = (CleanTrack){(float)sound.core, to, track_hz, track_db};
+            continue;
+        }
         const bool is_long = strcmp(kind, "long") == 0;
         if (!is_long && strcmp(kind, "sound") != 0 && strcmp(kind, "typing") != 0)
             continue;
@@ -49,7 +81,7 @@ static void ReadSounds(const char *part, CleanSounds *set) {
 
 int main(int argc, char **argv) {
     if (argc < 5) {
-        fprintf(stderr, "usage: clean_file <part> <rate> <in.f32> <out.f32> [runs][,lower|,seeded][,filter][,long] [round]\n");
+        fprintf(stderr, "usage: clean_file <part> <rate> <in.f32> <out.f32> [runs][,lower|,seeded][,filter][,long] [round|once] [cues]\n");
         return 2;
     }
     const int rate = atoi(argv[2]);
@@ -73,6 +105,16 @@ int main(int argc, char **argv) {
                       .runs_seeded = strstr(stages, "seeded") != NULL,
                       .filter = strstr(stages, "filter") != NULL,
                       .long_sounds = strstr(stages, "long") != NULL, .sounds = &sounds};
+    CleanCue *cues = NULL;
+    FILE *listed = argc > 7 ? fopen(argv[7], "r") : NULL;
+    CleanCue cue;
+    while (listed && fscanf(listed, "%lf %7s", &cue.at, cue.name) == 2) {
+        cues = (CleanCue *)realloc(cues, sizeof(CleanCue) * (size_t)(plan.cue_count + 1));
+        cues[plan.cue_count++] = cue;
+    }
+    if (listed)
+        fclose(listed);
+    plan.cues = cues;
     const bool ok = round ? CleanFilter(&plan, audio, samples, rate, NeverStopping) : CleanStretch(&plan, audio, samples, rate, NeverStopping);
     FILE *out = fopen(argv[4], "wb");
     if (!ok || !out || fwrite(audio, 2 * sizeof(float), (size_t)samples, out) != (size_t)samples)

@@ -51,7 +51,7 @@
 enum {
     CHANNELS = READER_CHANNELS,
     FRAMES_PER_MINUTE = 3606,
-    RENDER_VERSION = 5,
+    RENDER_VERSION = 10,
     MAX_PASS_SEGMENTS = 256,
     MAX_PATCH_LINES = 8,
     PATCH_GROW = 256,
@@ -119,6 +119,8 @@ typedef struct Loop {
     bool leave_runs;       /* "runs = off": runs of typing aren't looked for in this one */
     double *own;           /* "own =": moments in it that pass for typing but are the broadcast's own */
     int own_count;
+    CleanCue *left;        /* "left =": a sound still in its render at a known moment, in seconds in */
+    int left_count;
 } Loop;
 
 /* A stretch inside a loop to leave as recorded: a voice or a cue over the music. */
@@ -154,6 +156,10 @@ typedef struct AudioPart {
     int filtered_count;
     double stop_at;   /* from here on the recording has nothing the game should play */
     double live_from; /* from here on it has none of the game's own sounds in it */
+    CleanCue *cues;   /* "typed =" and "sounded =": sounds at known moments, in recording seconds: the game's own in
+                       * scripted stretches, and by hand any of the recorded player's the stages can't find */
+    int cue_count;
+    double frame_period;   /* "frame period =": this recording's seconds to a frame of the game */
 } AudioPart;
 
 static AudioPart g_parts[PART_COUNT];
@@ -222,7 +228,7 @@ static void ReadLags(const char *text, double *lags, int *count) {
 }
 
 /* data/cues/sounds.toml: "<kind> = <part> <name> <seconds heard> <hz>[:<db>] ...", where the
- * kind is sound, typing or long. */
+ * kind is sound, typing or long; and "pitches" and "track" lines, the whole of a sound. */
 static void ReadSounds(void) {
     static bool read;
     if (read)
@@ -245,6 +251,50 @@ static void ReadSounds(void) {
             ReadNumbers(line + used, &sound.core, 1, &at) != 1)
             continue;
         int part = PartOfKey(key);
+        if (part >= 0 && strcmp(kind, "pitches") == 0) {
+            /* "pitches = <part> <name> <seconds it rings> <hz>:<db> ..." */
+            CleanSounds *set = &g_sounds[part];
+            CleanWide *grown = (CleanWide *)realloc(set->wides, sizeof(CleanWide) * (size_t)(set->wide_count + 1));
+            if (!grown)
+                break;
+            set->wides = grown;
+            CleanWide *wide = &grown[set->wide_count++];
+            memset(wide, 0, sizeof(*wide));
+            snprintf(wide->name, sizeof(wide->name), "%s", sound.name);
+            wide->ring = sound.core;
+            float hz, db;
+            while (wide->count < CLEAN_STEPS && ReadFloats(at, &hz, 1, &at) == 1) {
+                db = 0;
+                if (*at == ':')
+                    ReadFloats(at + 1, &db, 1, &at);
+                wide->hz[wide->count] = hz;
+                wide->db[wide->count++] = db;
+            }
+            continue;
+        }
+        if (part >= 0 && strcmp(kind, "track") == 0) {
+            /* "track = <part> <name> <from> <to> <hz> <db>" */
+            float rest[3];
+            if (ReadFloats(at, rest, 3, NULL) != 3)
+                continue;
+            CleanSounds *set = &g_sounds[part];
+            CleanTracked *tracked = (CleanTracked *)CleanTrackedOf(set, sound.name);
+            if (!tracked) {
+                CleanTracked *grown = (CleanTracked *)realloc(set->tracked, sizeof(CleanTracked) * (size_t)(set->tracked_count + 1));
+                if (!grown)
+                    break;
+                set->tracked = grown;
+                tracked = &grown[set->tracked_count++];
+                memset(tracked, 0, sizeof(*tracked));
+                snprintf(tracked->name, sizeof(tracked->name), "%s", sound.name);
+            }
+            CleanTrack *more = (CleanTrack *)realloc(tracked->tracks, sizeof(CleanTrack) * (size_t)(tracked->count + 1));
+            if (!more)
+                break;
+            tracked->tracks = more;
+            more[tracked->count++] = (CleanTrack){(float)sound.core, rest[0], rest[1], rest[2]};
+            continue;
+        }
         bool is_long = strcmp(kind, "long") == 0;
         if (part < 0 || (!is_long && strcmp(kind, "sound") != 0 && strcmp(kind, "typing") != 0))
             continue;
@@ -319,6 +369,33 @@ static void AddFiltered(AudioPart *p, double from, double to, bool scripted) {
     }
 }
 
+static void AddCue(AudioPart *p, const char *name, double at) {
+    if (p->cue_count % 256 == 0) {
+        CleanCue *grown = (CleanCue *)realloc(p->cues, sizeof(CleanCue) * (size_t)(p->cue_count + 256));
+        if (!grown)
+            return;
+        p->cues = grown;
+    }
+    CleanCue *cue = &p->cues[p->cue_count++];
+    cue->at = at;
+    snprintf(cue->name, sizeof(cue->name), "%s", name);
+}
+
+/* "typed = <sound> <first> <frames a slot> <slots>": a run of text, one character's time a slot,
+ * where 1 is a character that sounds, from the middle of the first. "sounded = <sound> <at>": one
+ * sound, a short one by its middle and a tracked one by its start. Both in recording seconds. */
+static void ReadTyped(AudioPart *p, const char *text) {
+    char name[8], slots[4096];
+    double first;
+    int step;
+    if (sscanf(text, "%7s %lf %d %4095s", name, &first, &step, slots) != 4 || p->frame_period <= 0)
+        return;
+    for (int i = 0; slots[i]; i++) {
+        if (slots[i] == '1')
+            AddCue(p, name, first + i * step * p->frame_period);
+    }
+}
+
 static bool ReadCues(int part, AudioPart *p) {
     char leaf[64], path[1200], line[8192];
     snprintf(leaf, sizeof(leaf), "data/cues/%s.toml", kPartKeys[part]);
@@ -370,6 +447,16 @@ static bool ReadCues(int part, AudioPart *p) {
                 loop->own = grown;
                 loop->own_count += count;
             }
+        } else if ((at = After(line, "left = ")) && loop) {
+            /* "left = <sound> <seconds in>": what the stages leave of a sound in this render, by its middle. */
+            CleanCue cue;
+            int used = 0;
+            CleanCue *grown = (CleanCue *)realloc(loop->left, sizeof(CleanCue) * (size_t)(loop->left_count + 1));
+            if (grown && sscanf(at, "%7s%n", cue.name, &used) == 1 && ReadNumbers(at + used, &cue.at, 1, NULL) == 1) {
+                grown[loop->left_count++] = cue;
+            }
+            if (grown)
+                loop->left = grown;
         } else if (strncmp(line, "copies = ", 9) == 0 && loop) {
             ReadLags(line, loop->clean.copies, &loop->clean.copy_count);
         } else if (strncmp(line, "bass copies = ", 14) == 0 && loop) {
@@ -402,6 +489,15 @@ static bool ReadCues(int part, AudioPart *p) {
             AddFiltered(p, n[0], n[1], false);
         } else if ((at = After(line, "scripted = ")) && ReadNumbers(at, n, 2, NULL) == 2 && n[1] > n[0]) {
             AddFiltered(p, n[0], n[1], true);
+        } else if ((at = After(line, "frame period = ")) && ReadNumbers(at, n, 1, NULL) == 1) {
+            p->frame_period = n[0];
+        } else if ((at = After(line, "typed = "))) {
+            ReadTyped(p, at);
+        } else if ((at = After(line, "sounded = "))) {
+            char name[8];
+            int used = 0;
+            if (sscanf(at, "%7s%n", name, &used) == 1 && ReadNumbers(at + used, n, 1, NULL) == 1)
+                AddCue(p, name, n[0]);
         }
     }
     fclose(f);
@@ -413,6 +509,8 @@ static bool ReadCues(int part, AudioPart *p) {
         p->loops[i].clean.runs_lower = true;  /* a render is music: a voice over it is only ever on the first pass */
         p->loops[i].clean.own = p->loops[i].own;
         p->loops[i].clean.own_count = p->loops[i].own_count;
+        p->loops[i].clean.cues = p->loops[i].left;
+        p->loops[i].clean.cue_count = p->loops[i].left_count;
     }
     if (!p->map_count && rate > 0)
         p->map[p->map_count++] = (MapSegment){0, rate, offset};
@@ -658,9 +756,23 @@ static long QueuedBytes(void) {
     return Steady() ? lround(g_steady_queued) * (long)(CHANNELS * sizeof(int16)) : SDL_GetAudioStreamQueued(g_stream);
 }
 
+/* Where one source's audio stops and another's starts, the wave jumps: a click. What's queued last
+ * is remembered, and the first few milliseconds of the new source are shifted to start from it,
+ * the shift running out over kSpliceSeconds. */
+static const double kSpliceSeconds = 0.008;
+enum { SPLICE_MOST = 512 };
+static int16 g_last_out[CHANNELS];
+static bool g_have_last;     /* false after the queue is cleared: nothing to carry on from */
+static const void *g_source; /* what the last block read from, and where it got to */
+static double g_source_end;
+static int g_splice_left, g_splice_length;
+static float g_splice_step[CHANNELS];
+
 static void ClearQueue(void) {
     SDL_ClearAudioStream(g_stream);
     g_steady_queued = 0;
+    g_have_last = false;
+    g_splice_left = 0;
 }
 
 /* Start playing from a logical time, dropping what's queued. */
@@ -840,6 +952,15 @@ static void FillQueue(const AudioPart *p, const Loop *hold_loop, double hold_at)
             TraceSource(p, physical, hold_for);
             if (!g_rendered && !g_filtered)
                 ReaderSeek(&g_reader, &from->recording, rate, physical);
+            /* Another source, or another place in the same one: the wave won't carry on. */
+            const void *source = g_rendered ? (const void *)g_rendered : g_filtered ? (const void *)g_filtered : (const void *)from;
+            const double at = g_rendered ? (double)g_rendered_at / rate : g_filtered ? (double)g_filtered_at / rate : physical;
+            if (g_have_last && (source != g_source || fabs(at - g_source_end) > 1.5 / rate)) {
+                g_splice_length = (int)(kSpliceSeconds * rate) < SPLICE_MOST ? (int)(kSpliceSeconds * rate) : SPLICE_MOST;
+                g_splice_left = -1;  /* set from the first samples that come */
+            }
+            g_source = source;
+            g_source_end = at;
             g_block_samples = lround(hold_for * rate);
             if (g_block_samples < 1)
                 g_block_samples = 1;
@@ -885,9 +1006,38 @@ static void FillQueue(const AudioPart *p, const Loop *hold_loop, double hold_at)
             }
             out = pcm;
         }
-        SDL_PutAudioStreamData(g_stream, out, take * CHANNELS * (int)sizeof(int16));
+        if (g_splice_left) {
+            static int16 eased[SPLICE_MOST * CHANNELS];
+            if (g_splice_left < 0) {
+                g_splice_left = g_splice_length;
+                for (int c = 0; c < CHANNELS; c++)
+                    g_splice_step[c] = (float)(g_last_out[c] - out[c]);
+            }
+            /* Only as many as are eased go out now; the rest of what was read waits a turn. */
+            const int eased_count = take < g_splice_left ? take : g_splice_left;
+            for (int i = 0; i < eased_count; i++) {
+                const float share = (float)(g_splice_left - i) / (float)g_splice_length;
+                for (int c = 0; c < CHANNELS; c++) {
+                    const float value = out[i * CHANNELS + c] + g_splice_step[c] * share;
+                    eased[i * CHANNELS + c] = (int16)lrintf(value > 32767.0f ? 32767.0f : value < -32768.0f ? -32768.0f : value);
+                }
+            }
+            g_splice_left -= eased_count;
+            SDL_PutAudioStreamData(g_stream, eased, eased_count * CHANNELS * (int)sizeof(int16));
+            TracePcm(eased, eased_count);
+            if (eased_count < take) {
+                SDL_PutAudioStreamData(g_stream, out + eased_count * CHANNELS, (take - eased_count) * CHANNELS * (int)sizeof(int16));
+                TracePcm(out + eased_count * CHANNELS, take - eased_count);
+            }
+        } else {
+            SDL_PutAudioStreamData(g_stream, out, take * CHANNELS * (int)sizeof(int16));
+            TracePcm(out, take);
+        }
+        for (int c = 0; c < CHANNELS; c++)
+            g_last_out[c] = out[(take - 1) * CHANNELS + c];
+        g_have_last = true;
+        g_source_end += (double)take / rate;
         g_steady_queued += take;
-        TracePcm(out, take);
         g_logical += (double)take / rate;
         g_block_samples -= take;
     }
@@ -902,7 +1052,8 @@ static uint32 HashBytes(uint32 hash, const void *bytes, size_t size) {
     return hash;
 }
 
-static uint32 HashSounds(uint32 hash, const CleanSounds *set) {
+/* `tracked` for a render that takes cued sounds off by their tracks: a scripted stretch's. */
+static uint32 HashSounds(uint32 hash, const CleanSounds *set, bool tracked) {
     for (int i = 0; set && i < set->count + set->long_count; i++) {
         const CleanSound *sound = i < set->count ? &set->sounds[i] : &set->longs[i - set->count];
         hash = HashBytes(hash, sound->name, strlen(sound->name));
@@ -910,6 +1061,18 @@ static uint32 HashSounds(uint32 hash, const CleanSounds *set) {
         hash = HashBytes(hash, &sound->typing, sizeof(sound->typing));
         hash = HashBytes(hash, sound->hz, sizeof(float) * (size_t)sound->count);
         hash = HashBytes(hash, sound->db, sizeof(float) * (size_t)sound->count);
+    }
+    for (int i = 0; set && i < set->wide_count; i++) {
+        const CleanWide *wide = &set->wides[i];
+        hash = HashBytes(hash, wide->name, strlen(wide->name));
+        hash = HashBytes(hash, &wide->ring, sizeof(wide->ring));
+        hash = HashBytes(hash, wide->hz, sizeof(float) * (size_t)wide->count);
+        hash = HashBytes(hash, wide->db, sizeof(float) * (size_t)wide->count);
+    }
+    for (int i = 0; set && tracked && i < set->tracked_count; i++) {
+        const CleanTracked *tracked = &set->tracked[i];
+        hash = HashBytes(hash, tracked->name, strlen(tracked->name));
+        hash = HashBytes(hash, tracked->tracks, sizeof(CleanTrack) * (size_t)tracked->count);
     }
     return hash;
 }
@@ -951,16 +1114,22 @@ static uint32 LoopKey(const AudioPart *p, const Loop *loop) {
         hash = HashBytes(hash, &clean->runs, sizeof(clean->runs));
         hash = HashBytes(hash, &clean->runs_lower, sizeof(clean->runs_lower));
         hash = HashBytes(hash, clean->own, sizeof(double) * (size_t)clean->own_count);
+        for (int i = 0; i < clean->cue_count; i++) {
+            hash = HashBytes(hash, clean->cues[i].name, strlen(clean->cues[i].name));
+            hash = HashBytes(hash, &clean->cues[i].at, sizeof(double));
+        }
         hash = HashBytes(hash, &clean->filter, sizeof(clean->filter));
         hash = HashBytes(hash, &clean->long_sounds, sizeof(clean->long_sounds));
         hash = HashBytes(hash, clean->copies, sizeof(double) * (size_t)clean->copy_count);
+        if (clean->copy_count && clean->runs)
+            hash = HashBytes(hash, "runs first", 10);
         for (int i = 0; i < clean->copy_count; i++) {
             if (clean->copy_bass[i])
                 hash = HashBytes(hash, &i, sizeof(i));
         }
         hash = HashBytes(hash, clean->bars, sizeof(double) * (size_t)clean->bar_count);
         if (clean->runs || clean->filter || clean->long_sounds)
-            hash = HashSounds(hash, clean->sounds);
+            hash = HashSounds(hash, clean->sounds, false);
     }
     for (int i = 0; i < loop->pass_count; i++) {
         const RenderPass *pass = &loop->passes[i];
@@ -969,6 +1138,12 @@ static uint32 LoopKey(const AudioPart *p, const Loop *loop) {
         hash = HashBytes(hash, pass->segments, sizeof(RenderSegment) * (size_t)pass->segment_count);
     }
     return hash;
+}
+
+/* Whether a cue is in a piece or the margin rendered with it. */
+static bool CueNear(const AudioPart *p, const Filtered *f, const CleanCue *cue) {
+    const int rate = p->recording.sample_rate;
+    return cue->at * rate >= f->first - kFilteredMargin * rate && cue->at * rate < f->first + f->samples + kFilteredMargin * rate;
 }
 
 static uint32 FilteredKey(const AudioPart *p, const Filtered *f) {
@@ -986,10 +1161,16 @@ static uint32 FilteredKey(const AudioPart *p, const Filtered *f) {
     hash = HashBytes(hash, &f->closes, sizeof(f->closes));
     hash = HashBytes(hash, &f->scripted, sizeof(f->scripted));
     if (f->scripted)
-        hash = HashBytes(hash, "seeded", 6);
+        hash = HashBytes(hash, "seeded, runs then tracks, by each", 33);
     hash = HashBytes(hash, &margin, sizeof(margin));
     hash = HashBytes(hash, &edge, sizeof(edge));
-    return HashSounds(hash, &g_sounds[p - g_parts]);
+    for (int i = 0; i < p->cue_count; i++) {
+        if (CueNear(p, f, &p->cues[i])) {
+            hash = HashBytes(hash, p->cues[i].name, strlen(p->cues[i].name));
+            hash = HashBytes(hash, &p->cues[i].at, sizeof(double));
+        }
+    }
+    return HashSounds(hash, &g_sounds[p - g_parts], f->scripted);
 }
 
 static bool ReadHeader(FILE *f, uint32 key, long samples, int rate) {
@@ -1085,6 +1266,8 @@ static int16 *RenderFiltered(const AudioPart *p, const Filtered *f, bool *as_it_
     float *audio = (float *)malloc((size_t)(total * CHANNELS) * sizeof(float));
     Reader *reader = (Reader *)malloc(sizeof(Reader));
     int16 *result = NULL;
+    CleanCue *cues = NULL;
+    int cue_count = 0;
     if (!raw || !audio || !reader || f->samples <= 2 * edge)
         goto done;
     ReaderReset(reader);
@@ -1105,6 +1288,17 @@ static int16 *RenderFiltered(const AudioPart *p, const Filtered *f, bool *as_it_
      * voices: there it counts only in runs that are surely typing. */
     CleanPlan plan = {.runs = true, .runs_lower = true, .runs_seeded = f->scripted, .filter = !f->scripted,
                       .long_sounds = !f->scripted, .sounds = &g_sounds[p - g_parts]};
+    /* What the game is known to sound here, in seconds from where this audio starts. */
+    for (int i = 0; i < p->cue_count; i++)
+        cue_count += CueNear(p, f, &p->cues[i]);
+    cues = cue_count ? (CleanCue *)malloc(sizeof(CleanCue) * (size_t)cue_count) : NULL;
+    for (int i = 0; cues && i < p->cue_count; i++) {
+        if (CueNear(p, f, &p->cues[i])) {
+            cues[plan.cue_count] = p->cues[i];
+            cues[plan.cue_count++].at -= (double)(f->first - lead) / rate;
+        }
+    }
+    plan.cues = cues;
     if (!CleanStretch(&plan, audio, total, rate, RenderStopping))
         goto done;
     bool changed = false;
@@ -1131,6 +1325,7 @@ done:
     free(raw);
     free(audio);
     free(reader);
+    free(cues);
     return result;
 }
 
@@ -1462,8 +1657,6 @@ static bool RecordingIsLive(const uint8 *ram) {
 /* The recording is playing a stretch where the game runs its script: what's on it is the game's own. */
 static bool Scripted(const uint8 *ram) { return RecordingIsLive(ram) && !PacingPlayersTurn(ram); }
 
-bool AudioRecordingCoversMusic(const uint8 *ram) { return Scripted(ram); }
-
 /* Whether the cleaning has been over the recording here, so that what it takes off is off. */
 static bool CleanedAt(const AudioPart *p, double media) {
     const long at = lround(media * p->recording.sample_rate);
@@ -1475,17 +1668,39 @@ static bool CleanedAt(const AudioPart *p, double media) {
     return false;
 }
 
-bool AudioRecordingCoversEffect(const uint8 *ram, int sound) {
-    if (!Scripted(ram))
-        return false;
+/* Whether a sound the game asks for in a scripted stretch is still on the recording there, which
+ * then stands in for it. Once the stretch is rendered, the sounds the cleaning takes off are off,
+ * and the game makes them itself: the text sounds and the cursor's blips, and with the part's cues
+ * every short sound and every tracked one, the alarm and the jingles among them. */
+static bool StillRecorded(const uint8 *ram, const char *name) {
+    const AudioPart *p = &g_parts[g_current_part];
     const CleanSounds *set = &g_sounds[g_current_part];
-    char name[8];
-    snprintf(name, sizeof(name), "e%02d", sound & 0xFF);
+    if (!CleanedAt(p, CurrentMedia(ram)))
+        return true;
+    if (p->cue_count && (CleanWideOf(set, name) || CleanTrackedOf(set, name)))
+        return false;
     for (int i = 0; i < set->count; i++) {
         if (strcmp(set->sounds[i].name, name) == 0)
-            return !(CleanTakesOffInRuns(&set->sounds[i]) && CleanedAt(&g_parts[g_current_part], CurrentMedia(ram)));
+            return !CleanTakesOffInRuns(&set->sounds[i]);
     }
     return true;
+}
+
+bool AudioRecordingCoversMusic(const uint8 *ram, int music) {
+    char name[8];
+    snprintf(name, sizeof(name), "m%02d", music & 0xFF);
+    return Scripted(ram) && StillRecorded(ram, name);
+}
+
+bool AudioTraceMedia(const uint8 *ram, double *media) {
+    *media = CurrentMedia(ram);
+    return Scripted(ram);
+}
+
+bool AudioRecordingCoversEffect(const uint8 *ram, int sound) {
+    char name[8];
+    snprintf(name, sizeof(name), "e%02d", sound & 0xFF);
+    return Scripted(ram) && StillRecorded(ram, name);
 }
 
 void AudioSetSource(const char *source) { g_use_recording = strcmp(source, "rom") != 0; }

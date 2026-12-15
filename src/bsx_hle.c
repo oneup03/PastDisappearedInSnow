@@ -254,10 +254,13 @@ static void TraceSound(const uint8 *ram, const char *kind, uint8 sound) {
     static int enabled = -1;
     if (enabled < 0)
         enabled = getenv("PVS_TRACE_SOUND") != NULL;
-    if (enabled)
-        fprintf(stderr, "[sound] clock %d scene %d %s %d\n",
+    if (enabled) {
+        double media;
+        bool scripted = AudioTraceMedia(ram, &media);
+        fprintf(stderr, "[sound] clock %d scene %d %s %d media %.3f %s\n",
                 ram[WRAM_MINUTE] * 3606 + ram[WRAM_SECOND] * 60 + ram[WRAM_FRAME],
-                ram[WRAM_SCENE_NUMBER], kind, sound);
+                ram[WRAM_SCENE_NUMBER], kind, sound, media, scripted ? "scripted" : "player");
+    }
 }
 
 /* $C0:CAEE and $C0:CAFC queue a piece of music or a sound effect for the sound CPU. The
@@ -265,7 +268,7 @@ static void TraceSound(const uint8 *ram, const char *kind, uint8 sound) {
  * sound number. The queue keeps the lowest number waiting, as the originals do. */
 RecompReturn HleSoundPlayMusic(CpuState *cpu) {
     TraceSound(cpu->ram, "music", cpu->ram[cpu->S + 5]);
-    if (!AudioRecordingCoversMusic(cpu->ram))
+    if (!AudioRecordingCoversMusic(cpu->ram, cpu->ram[cpu->S + 5]))
         cpu->ram[WRAM_MUSIC_QUEUE] = cpu->ram[cpu->S + 5];
     cpu->S += 2;
     return RECOMP_RETURN_NORMAL;

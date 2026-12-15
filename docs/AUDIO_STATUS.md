@@ -17,17 +17,20 @@ the ones in `tools/analysis/clean/` also write MP3s of their result, for listeni
 | **Two takes** | One pass of the track in each of two recordings. Cuts between them, and the render replaces each known player sound from the other take. | `tools/analysis/two_takes.py` |
 | **Copies** | The music repeats within one take: its own exact repeat (`copies =`), or its bars (`bars =`). Pitch by pitch, a point that stands clearly above its copy reads the copy, or comes down to the bars' level if it's brief like a beep. A copy counts only where the two match closely over 3 s, which the player's sounds over either can spoil; `bass copies =` judges that on the bass instead (50 to 200 Hz, over 0.6, gaps up to 2 s closed), which typing hardly reaches, and doesn't read a bass copy where it has a hole from the MP3 encoder (most of 1.5 to 7 kHz suddenly 15 dB down, as beside a loud alarm). | `clean/self_similar.py` finds the lags, `clean/copy_merge.py` |
 | **Filter** | One take with the player's sounds on it (`clean = filter`). Each known sound's pitches are found where they jump out together, and brought down to the level around them. Typing runs are learnt and taken off as they go. | `clean/one_take_filter.py`, with the pitches in `data/cues/sounds.toml` from `clean/export_sounds.py` |
-| **Runs of typing** | Every render, and every stretch played from the recording, before anything else and once more after the filter. `own =` lists moments in a loop that pass for typing but are the broadcast's own: the birdsong track's trills, known because both recordings have them at the same instant. The text sounds come 50 ms apart and most last 29 ms, so a run of them fills the filter's 32 ms window and reads as one held note; through an 8 ms window each hit stands 30 dB over the gaps beside it. A hit is a text sound's main pitch out of the gap either side, with another of its pitches or further out alone; hits count in runs of three within 0.36 s, or alone at 24 dB, which is how the cursor's blips go. Renders and filtered stretches, which are music, use a lower bar (8 dB, alone at 20) that still finds nothing in clean music. Scripted stretches have narration: there the lower bar counts only in a run with a hit at the first bar, and a hit alone needs 24 dB. Whatever stands out during a hit comes down to the level across the gaps. | `clean/typing_runs.py`; `clean/audit_renders.py` lists what the same test still finds in the renders; `clean/clean_file.c` runs the game's own cleaning over a file |
+| **Runs of typing** | Every render, and every stretch played from the recording, before anything else and once more after the filter. `own =` lists moments in a loop that pass for typing but are the broadcast's own: the birdsong track's trills, known because both recordings have them at the same instant. The text sounds come 50 ms apart and most last 29 ms, so a run of them fills the filter's 32 ms window and reads as one held note; through an 8 ms window each hit stands 30 dB over the gaps beside it. A hit is a text sound's main pitch out of the gap either side, with another of its pitches or further out alone; hits count in runs of three within 0.36 s, or alone at 24 dB, which is how the cursor's blips go. Renders and filtered stretches, which are music, use a lower bar (8 dB, alone at 20) that still finds nothing in clean music. Scripted stretches have narration: there the lower bar counts only in a run with a hit at the first bar, and a hit alone needs 24 dB. A hit comes off at every pitch the sound has (`pitches =` in `data/cues/sounds.toml`, from 125 Hz up), down to what each holds in the gaps beside it, for as long as the sound rings; anything else that stands 6 dB over the gaps comes down too; and for a moment at the hit's start and end, where it clicks, nothing stays above the most the gaps reach. A one-take loop has its runs taken off before it's patched from its copies, and again after. | `clean/typing_runs.py`; `clean/audit_renders.py` lists what the same test still finds in the renders; `clean/clean_file.c` runs the game's own cleaning over a file |
+| **Known sounds** | A scripted stretch. The game types its text and sounds its alarm and jingles on its own there, so a run of the game with nobody playing asks for the same sounds as the recorded player's game did, only up to two seconds earlier, by a different amount after each wait. Each run of text is slid along the recording to where it fits and listed (`typed =`), with the alarms, jingles and blips found near (`sounded =`), and the game takes them off by time instead of looking for them: a short sound as a hit, at its own pitches only; a longer one by its tracks (`track =`: which pitches it holds and when), each track's share of the sound's level on this recording coming off in power. `left =` lists what's still in a loop's render, by its time. | `tools/analysis/cue_sounds.py` from a trace in Japanese (`PVS_LANGUAGE=ja PVS_TRACE_SOUND=1`); `clean/audit_cues.py` shows what each still shows after; `clean/leftovers.py` |
 | **Long sounds** | The alarm and others too long for the filter's window (with the filter, or alone as `clean = long`). | `clean/long_sounds.py`; `clean/scan_long_sounds.py` lists where any are left in the renders |
 | **Borrow** | Every pass has the same voice over a stretch, but the music comes round again within the track. After the first time through, that stretch reads it from there in the clean pass (`borrow = <from> <to> <source>`), crossing in and out over 0.3 s. | By hand: a chroma match within the render, then the lag by cross-correlation |
 | **One take** | Only one pass anywhere. A loop with a fade for holds. Once cleaned, the first time through plays the cleaned render too, up to the fade. | `tools/analysis/soft_loop.py` |
 
 Dialogue is never cut. While a scene's opening, a timed event or its deadline plays, the game plays
 the recording, voices and all (`scripted =` lines). The game's own sounds are on it there, but at
-the original's pace: its text was Japanese, and the original player pressed on through the
-dialogue when they chose. So runs of typing and the cursor's blips come off those stretches, by the
-one stage that leaves a voice alone, and the game makes those sounds itself; its jingles, the alarm
-and longer effects stay on the recording, and the game keeps quiet for them. In the player's turn
+the original's pace: its text was Japanese, the recorded game ran up to two seconds behind this
+one, and the original player pressed on through the dialogue when they chose. So the game's sounds
+come off those stretches, by the times a trace of the game gives for them and by the one stage
+that leaves a voice alone, and the game makes them itself: the typing, the cursor's blips, the
+alarm and the jingles. A burst of noise, a long effect or a tune from the sound chip can't be taken
+off that way: those stay on the recording, and the game keeps quiet for them. In the player's turn
 the game makes all its own sounds, and plays the scene's loop, from wherever its phase has got to,
 even before or after its span. Within a turn, a repeating
 track plays the recording wherever there is dialogue (`keep` ranges), and a hold plays a clean pass
@@ -51,6 +54,26 @@ footsteps and jingles, or a text sound with one low pitch.
 
 So the notes in the tables below about typing and beeps left in a track are from before this, and
 most no longer hold; they stay until someone has listened again.
+
+That test turned out to hear only part of it. Scored against a trace of the game's own sounds, it
+found a quarter of the typing in an event with narration over it and a third under loud music: a
+hit's main pitch is hidden there, and what the ear picks out is its upper pitches and the click at
+each end. `clean/audit_cues.py` measures the sounds now listed by time, at the moment each is
+listed for, on the recording and in the game's renders (2026-12-14, later; under 2 dB is what any
+moment shows, and for the alarm 4 to 8 dB):
+
+| | Typed characters listed | Show on the recording | Still show in the renders | Cursor blips | Alarm |
+|---|---|---|---|---|---|
+| Zenpen | 916 | 559 | 160 | 10.2 dB to 2.1 | 15.9 dB to 7.4 |
+| Chuuhen | 994 | 625 | 188 | 13.8 dB to 4.7 | 20.8 dB to 11.2 |
+| Kouhen | 410 | 281 | 73 | 12.3 dB to 5.7 | 21.0 dB to 11.6 |
+
+Most of what still shows is in the few stretches where the recorded game was typing other text
+than the trace has (Zenpen 20:40 to 22:20), which only the runs stage reaches. Not listed, so still
+on the recording: runs of text the trace has but the recording doesn't show (a third of them), a
+burst of noise (e11), long effects and the sound chip's tunes. The loops at the runs stage's own
+test: Zenpen 1 hit at the first bar and 1 at the lower, Chuuhen 22 and 45, Kouhen 31 and 48, all
+but 9 of them the birdsong's own trills.
 
 ## Repeating tracks
 
