@@ -49,6 +49,18 @@ static Rule g_rules[MAX_RULES];
 static int g_steady[MAX_RULES];
 static uint32 g_palettes[MAX_RULES];  /* hash of each rule's palettes last frame */
 
+/* What the last look at each rule's rectangle found, which holds while the picture does: see
+ * ArtPictureHeld. */
+typedef struct Look {
+    bool hashed, sound;  /* hash is known; a drawn rule's tiles are as it left them */
+    uint32 hash;
+    uint32 palettes;     /* a bit for each palette in the rectangle, or 0 if not looked up */
+} Look;
+static Look g_looks[MAX_RULES];
+static bool g_held;
+
+static void ForgetLooks(void) { memset(g_looks, 0, sizeof(g_looks)); }
+
 /* What a drawn rule took, so that it can tell when the game writes into one of its tiles. */
 enum { MAX_CELLS = 26 * 19, MAX_TILE_WORDS = 32 };
 typedef struct Drawn {
@@ -69,6 +81,7 @@ static int g_rule_count;
 typedef struct TileSpot {
     uint16 base;     /* first word of the tile */
     int px, py;
+    int step;        /* px of the next pixel to the right, less this one: -1 in a mirrored tile */
     int planes;
     int palette;
 } TileSpot;
@@ -95,6 +108,7 @@ static TileSpot SpotAt(int layer, int x, int y) {
     TileSpot spot;
     spot.base = (uint16)((tiles + (entry & 0x3FF) * (uint32)(bpp * 4)) & 0x7FFF);
     spot.px = entry & 0x4000 ? 7 - (bx & 7) : bx & 7;
+    spot.step = entry & 0x4000 ? -1 : 1;
     spot.py = entry & 0x8000 ? 7 - (by & 7) : by & 7;
     spot.planes = bpp;
     spot.palette = entry >> 10 & 7;
@@ -121,11 +135,24 @@ static void PutPixel(int layer, int x, int y, int value) {
     }
 }
 
+/* A tile's row at a time: a 3DS can't look each pixel up from scratch every frame. */
 static uint32 HashRect(int layer, int x, int y, int w, int h) {
     uint32 hash = 2166136261u;
     for (int j = 0; j < h; j++) {
-        for (int i = 0; i < w; i++)
-            hash = (hash ^ (uint32)GetPixel(layer, x + i, y + j)) * 16777619u;
+        for (int i = 0; i < w;) {
+            const TileSpot s = SpotAt(layer, x + i, y + j);
+            uint32 words[4] = {0};
+            for (int pair = 0; pair < s.planes / 2; pair++)
+                words[pair] = g_ppu->vram[(s.base + s.py + pair * WORDS_PER_PLANE_PAIR) & 0x7FFF];
+            for (int px = s.px; px >= 0 && px < TILE_PIXELS && i < w; px += s.step, i++) {
+                uint32 value = 0;
+                for (int pair = 0; pair < s.planes / 2; pair++) {
+                    uint32 bits = words[pair] >> (7 - px);
+                    value |= ((bits & 1) | (bits >> 7 & 2)) << pair * 2;
+                }
+                hash = (hash ^ value) * 16777619u;
+            }
+        }
     }
     return hash;
 }
@@ -200,35 +227,78 @@ static int PaletteMiss(int base, int count, int colour) {
     return best;
 }
 
-/* Puts the colour nearest to `colour` that this pixel's tile can show. */
-static void PutColour(int layer, int x, int y, int colour) {
-    TileSpot spot = SpotAt(layer, x, y);
-    int count = 1 << spot.planes, base = spot.planes == 8 ? 0 : spot.palette << spot.planes;
+/* The colour number nearest to `colour` in one palette. A picture has few colours, so each answer
+ * is kept until the next drawing, when the palettes may have changed. */
+static struct {
+    uint32 key;
+    int value;
+} g_nearest[512];
+
+static int NearestValue(int planes, int base, int colour) {
+    const uint32 key = 1u << 31 | (uint32)planes << 24 | (uint32)base << 16 | (uint32)(colour & 0x7FFF);
+    const uint32 at = (key * 2654435761u) >> 23;
+    if (g_nearest[at].key == key)
+        return g_nearest[at].value;
     int best = 0, best_distance = 1 << 30;
-    for (int v = 1; v < count; v++) {
-        int c = g_ppu->cgram[(base + v) & 255];
-        int dr = (c & 31) - (colour & 31), dg = (c >> 5 & 31) - (colour >> 5 & 31), db = (c >> 10 & 31) - (colour >> 10 & 31);
-        int distance = dr * dr + dg * dg + db * db;
+    for (int v = 1; v < 1 << planes; v++) {
+        int distance = Distance(g_ppu->cgram[(base + v) & 255], colour);
         if (distance < best_distance) {
             best_distance = distance;
             best = v;
         }
     }
-    PutPixel(layer, x, y, best);
+    g_nearest[at].key = key;
+    g_nearest[at].value = best;
+    return best;
 }
 
-/* A pixel as seen, keeping see-through ones (colour number 0) apart from real colours. */
-enum { SEE_THROUGH = 0xFFFF };
-
-static int SeenAt(int layer, int x, int y) {
-    return GetPixel(layer, x, y) ? ColourAt(layer, x, y) : SEE_THROUGH;
+/* Puts the colour nearest to `colour` that this pixel's tile can show. */
+static void PutColour(int layer, int x, int y, int colour) {
+    TileSpot spot = SpotAt(layer, x, y);
+    PutPixel(layer, x, y, NearestValue(spot.planes, spot.planes == 8 ? 0 : spot.palette << spot.planes, colour));
 }
 
-static void PutSeen(int layer, int x, int y, int seen) {
-    if (seen == SEE_THROUGH)
-        PutPixel(layer, x, y, 0);
-    else
-        PutColour(layer, x, y, seen);
+/* Colours as seen, a row at a time and each tile looked up once: the title card is thousands of
+ * pixels, drawn again at each step of its fade. See-through pixels (colour number 0) are kept
+ * apart from real colours; LEAVE is for pixels that a write isn't to touch. */
+enum { SEE_THROUGH = 0xFFFF, LEAVE = 0xFFFE };
+
+static void ReadRow(int layer, int x, int y, int w, uint16 *seen) {
+    for (int i = 0; i < w;) {
+        const TileSpot s = SpotAt(layer, x + i, y);
+        const int base = s.planes == 8 ? 0 : s.palette << s.planes;
+        uint32 words[4] = {0};
+        for (int pair = 0; pair < s.planes / 2; pair++)
+            words[pair] = g_ppu->vram[(s.base + s.py + pair * WORDS_PER_PLANE_PAIR) & 0x7FFF];
+        for (int px = s.px; px >= 0 && px < TILE_PIXELS && i < w; px += s.step, i++) {
+            int value = 0;
+            for (int pair = 0; pair < s.planes / 2; pair++) {
+                uint32 bits = words[pair] >> (7 - px);
+                value |= (int)((bits & 1) | (bits >> 7 & 2)) << pair * 2;
+            }
+            seen[i] = value ? g_ppu->cgram[(base + value) & 255] & 0x7FFF : SEE_THROUGH;
+        }
+    }
+}
+
+static void WriteRow(int layer, int x, int y, int w, const uint16 *seen) {
+    for (int i = 0; i < w;) {
+        const TileSpot s = SpotAt(layer, x + i, y);
+        const int base = s.planes == 8 ? 0 : s.palette << s.planes;
+        uint32 clear = 0, set[4] = {0};
+        for (int px = s.px; px >= 0 && px < TILE_PIXELS && i < w; px += s.step, i++) {
+            if (seen[i] == LEAVE)
+                continue;
+            uint32 value = seen[i] == SEE_THROUGH ? 0 : (uint32)NearestValue(s.planes, base, seen[i]);
+            clear |= 0x0101u << (7 - px);
+            for (int pair = 0; pair < s.planes / 2; pair++, value >>= 2)
+                set[pair] |= ((value & 1) | (value & 2) << 7) << (7 - px);
+        }
+        for (int pair = 0; clear && pair < s.planes / 2; pair++) {
+            uint16 *word = &g_ppu->vram[(s.base + s.py + pair * WORDS_PER_PLANE_PAIR) & 0x7FFF];
+            *word = (uint16)((*word & ~clear) | set[pair]);
+        }
+    }
 }
 
 static bool TileIsBlank(uint32 base, int words) {
@@ -306,6 +376,8 @@ static bool MakeTilesPrivate(const Rule *rule, Drawn *drawn) {
     }
     drawn->cells = 0;
     int next;
+    /* Where each pass below has got to: a tile it has turned down stays so. */
+    int from[2] = {TILE_COUNT - 1, TILE_COUNT - 1};
     /* Walk the layer's own tile grid: a scrolled layer's tiles don't line up with the screen's. */
     const int hs = g_ppu->hScroll[layer], vs = g_ppu->vScroll[layer];
     for (int ty = (rule->y + vs) >> 3; ty <= (rule->y + rule->h - 1 + vs) >> 3; ty++) {
@@ -314,11 +386,10 @@ static bool MakeTilesPrivate(const Rule *rule, Drawn *drawn) {
             /* An empty tile first: one with old picture in it may be about to be used again. */
             next = -1;
             for (int pass = 0; pass < 2 && next < 0; pass++) {
-                for (int t = TILE_COUNT - 1; t >= 0; t--) {
-                    if (!taken[t] && (pass || TileIsBlank(tiles + (uint32)t * (uint32)tile_words, tile_words))) {
+                for (; from[pass] >= 0 && next < 0; from[pass]--) {
+                    const int t = from[pass];
+                    if (!taken[t] && (pass || TileIsBlank(tiles + (uint32)t * (uint32)tile_words, tile_words)))
                         next = t;
-                        break;
-                    }
                 }
             }
             if (next < 0)
@@ -334,11 +405,9 @@ static bool MakeTilesPrivate(const Rule *rule, Drawn *drawn) {
                 map += sc & 1 ? 0x800 : 0x400;
             uint16 *entry = &g_ppu->vram[(map + (by >> 3 & 31) * 32 + (bx >> 3 & 31)) & 0x7FFF];
             /* Keep its picture: the rectangle's edges may cut through this tile. */
-            int pixels[8][8];
-            for (int j = 0; j < 8; j++) {
-                for (int i = 0; i < 8; i++)
-                    pixels[j][i] = SeenAt(layer, sx + i, sy + j);
-            }
+            uint16 pixels[8][8];
+            for (int j = 0; j < 8; j++)
+                ReadRow(layer, sx, sy + j, 8, pixels[j]);
             int keep = *entry & 0x3C00;
             bool inside = sx >= rule->x && sy >= rule->y && sx + 8 <= rule->x + rule->w && sy + 8 <= rule->y + rule->h;
             if (inside && bpp < 8)
@@ -349,10 +418,8 @@ static bool MakeTilesPrivate(const Rule *rule, Drawn *drawn) {
                 drawn->tile[drawn->cells] = (uint16)next;
                 drawn->cells++;
             }
-            for (int j = 0; j < 8; j++) {
-                for (int i = 0; i < 8; i++)
-                    PutSeen(layer, sx + i, sy + j, pixels[j][i]);
-            }
+            for (int j = 0; j < 8; j++)
+                WriteRow(layer, sx, sy + j, 8, pixels[j]);
         }
     }
     return true;
@@ -381,14 +448,25 @@ static void Remember(const Rule *rule, Drawn *drawn) {
 /* The logo's main colours, which pick the palette for the tiles it covers. */
 enum { LOGO_PAPER = 31 << 10 | 25 << 5 | 18, LOGO_INK = 31 << 10 | 31 << 5 | 31 };
 
-/* The title card: clear the Japanese to see-through, then the English logo and the line
- * under it, drawn as the title screen draws them, in the nearest colours the tiles have. */
-static void DrawLogoRule(const Rule *rule) {
-    enum { FIELD_W = 256, FIELD_H = 224 };
-    static uint8_t field[FIELD_W * FIELD_H * 4];
-    memset(field, 0, sizeof(field));
+enum { CARD_W = 256, CARD_H = 224 };
+
+/* The title card: the English logo and the line under it, as the title screen draws them, in the
+ * game's colours. Drawn once for each text, as it's slow: while it fades in, only the palette it's
+ * matched to changes. top and bottom are its first and last rows with anything in them. */
+static const uint16 *LogoCard(const char *rule_text, int *top, int *bottom) {
+    static uint16 card[CARD_W * CARD_H];
+    static char drawn_text[MAX_TEXT];
+    static int first_row, last_row;
+    *top = first_row;
+    *bottom = last_row;
+    if (strcmp(drawn_text, rule_text) == 0)
+        return card;
+    uint8_t *field = calloc(CARD_W * CARD_H, 4);
+    if (!field)
+        return NULL;
+    snprintf(drawn_text, sizeof(drawn_text), "%s", rule_text);
     char text[MAX_TEXT];
-    snprintf(text, sizeof(text), "%s", rule->text);
+    snprintf(text, sizeof(text), "%s", rule_text);
     char *bar = strchr(text, '|');
     const char *subtitle = "";
     if (bar) {
@@ -396,32 +474,42 @@ static void DrawLogoRule(const Rule *rule) {
         subtitle = bar + 1;
     }
     TitleDrawCard(field, text, subtitle);
-    int top = FIELD_H, bottom = -1;
-    for (int y = 0; y < FIELD_H; y++) {
-        for (int x = 0; x < FIELD_W; x++) {
-            if (field[(y * FIELD_W + x) * 4 + 3]) {
-                top = y < top ? y : top;
-                bottom = y;
-            }
+    first_row = CARD_H;
+    last_row = -1;
+    for (int i = 0; i < CARD_W * CARD_H; i++) {
+        const uint8_t *p = &field[i * 4];
+        card[i] = LEAVE;
+        if (p[3]) {
+            card[i] = (uint16)(p[2] >> 3 | (p[1] >> 3) << 5 | (p[0] >> 3) << 10);
+            first_row = i / CARD_W < first_row ? i / CARD_W : first_row;
+            last_row = i / CARD_W;
         }
     }
-    for (int j = 0; j < rule->h; j++) {
-        for (int i = 0; i < rule->w; i++)
-            PutPixel(rule->layer, rule->x + i, rule->y + j, 0);
-    }
-    if (bottom < 0)
+    free(field);
+    *top = first_row;
+    *bottom = last_row;
+    return card;
+}
+
+/* Clear the Japanese to see-through, then the card over it, in the nearest colours the tiles have. */
+static void DrawLogoRule(const Rule *rule) {
+    uint16 row[CARD_W];
+    for (int i = 0; i < CARD_W; i++)
+        row[i] = SEE_THROUGH;
+    for (int j = 0; j < rule->h; j++)
+        WriteRow(rule->layer, rule->x, rule->y + j, rule->w, row);
+    int top, bottom;
+    const uint16 *card = LogoCard(rule->text, &top, &bottom);
+    if (!card || bottom < 0)
         return;
-    const int dx = rule->x + rule->w / 2 - FIELD_W / 2;
+    /* Centred on the rectangle, and cut off at its edges. */
+    const int dx = rule->x + rule->w / 2 - CARD_W / 2;
     const int dy = rule->y + (rule->h - (bottom - top + 1)) / 2 - top;
+    const int left = dx > rule->x ? dx : rule->x;
+    const int right = dx + CARD_W < rule->x + rule->w ? dx + CARD_W : rule->x + rule->w;
     for (int y = top; y <= bottom; y++) {
-        for (int x = 0; x < FIELD_W; x++) {
-            const uint8_t *p = &field[(y * FIELD_W + x) * 4];
-            int sx = x + dx, sy = y + dy;
-            if (!p[3] || sx < rule->x || sy < rule->y || sx >= rule->x + rule->w || sy >= rule->y + rule->h)
-                continue;
-            int colour = p[2] >> 3 | (p[1] >> 3) << 5 | (p[0] >> 3) << 10;
-            PutColour(rule->layer, sx, sy, colour);
-        }
+        if (y + dy >= rule->y && y + dy < rule->y + rule->h)
+            WriteRow(rule->layer, left, y + dy, right - left, card + y * CARD_W + left - dx);
     }
 }
 
@@ -436,7 +524,9 @@ static void SetCellArea(const Rule *rule, Drawn *drawn) {
 
 /* first: the picture as the game drew it, which is kept to draw again from if needed. */
 static void DrawRule(const Rule *rule, Drawn *drawn, bool first) {
-    const int layer = rule->layer, hs = g_ppu->hScroll[layer], vs = g_ppu->vScroll[layer];
+    const int layer = rule->layer;
+    memset(g_nearest, 0, sizeof(g_nearest));
+    ForgetLooks();
     if (first) {
         SignColours(rule, &drawn->paper, &drawn->ink);
         if (getenv("PVS_TRACE_ART"))
@@ -452,10 +542,8 @@ static void DrawRule(const Rule *rule, Drawn *drawn, bool first) {
         drawn->before = malloc((size_t)(drawn->ow * drawn->oh) * sizeof(uint16));
         if (!drawn->before)
             return;
-        for (int j = 0; j < drawn->oh; j++) {
-            for (int i = 0; i < drawn->ow; i++)
-                drawn->before[j * drawn->ow + i] = (uint16)SeenAt(layer, drawn->ox + i, drawn->oy + j);
-        }
+        for (int j = 0; j < drawn->oh; j++)
+            ReadRow(layer, drawn->ox, drawn->oy + j, drawn->ow, drawn->before + j * drawn->ow);
     }
     /* A rule in the layer's own space may have moved on screen since the first time. */
     SetCellArea(rule, drawn);
@@ -464,10 +552,8 @@ static void DrawRule(const Rule *rule, Drawn *drawn, bool first) {
         drawn->active = false;
         return;
     }
-    for (int j = 0; j < drawn->oh; j++) {
-        for (int i = 0; i < drawn->ow; i++)
-            PutSeen(layer, drawn->ox + i, drawn->oy + j, drawn->before[j * drawn->ow + i]);
-    }
+    for (int j = 0; j < drawn->oh; j++)
+        WriteRow(layer, drawn->ox, drawn->oy + j, drawn->ow, drawn->before + j * drawn->ow);
     if (rule->logo) {
         DrawLogoRule(rule);
         Remember(rule, drawn);
@@ -519,6 +605,7 @@ void ArtLoad(const char *language, int part) {
     g_rule_count = 0;
     memset(g_steady, 0, sizeof(g_steady));
     memset(g_banned, 0, sizeof(g_banned));
+    ForgetLooks();
     for (int i = 0; i < MAX_RULES; i++)
         g_drawn[i].active = false;
     char leaf[128], path[1024];
@@ -545,6 +632,9 @@ void ArtLoad(const char *language, int part) {
         rule.logo = strstr(style, "logo") != NULL;
         snprintf(rule.text, sizeof(rule.text), "%s", line + used);
         g_rules[g_rule_count++] = rule;
+        int top, bottom;
+        if (rule.logo)
+            LogoCard(rule.text, &top, &bottom);  /* now, rather than in the middle of the game */
     }
     fclose(f);
 }
@@ -604,13 +694,14 @@ static void TraceArt(void) {
 
 /* Whether the palettes a rule's tiles use held still since the last frame: pictures fade in
  * by changing them. Only those: elsewhere on screen colours may cycle all the time. */
-static bool PaletteSteady(const Rule *rule, uint32 *last) {
+static bool PaletteSteady(const Rule *rule, uint32 *last, Look *look) {
     const int layer = rule->layer, bpp = LayerBpp(layer);
-    uint32 used = 0;
-    for (int j = 0; j < rule->h; j += 8) {
+    uint32 used = look->palettes;
+    for (int j = 0; j < rule->h && !look->palettes; j += 8) {
         for (int i = 0; i < rule->w; i += 8)
             used |= 1u << SpotAt(layer, rule->x + i, rule->y + j).palette;
     }
+    look->palettes = used;
     uint32 hash = 2166136261u;
     for (int palette = 0; palette < 8; palette++) {
         if (bpp == 8 ? palette == 0 : (used >> palette & 1)) {
@@ -624,10 +715,15 @@ static bool PaletteSteady(const Rule *rule, uint32 *last) {
     return steady;
 }
 
+void ArtPictureHeld(void) { g_held = true; }
+
 void ArtOnFrame(void) {
     if (!g_ppu)
         return;
     TraceArt();
+    if (!g_held)
+        ForgetLooks();
+    g_held = false;
     for (int i = 0; i < g_rule_count; i++) {
         Rule screen = g_rules[i];
         if (screen.map) {
@@ -640,11 +736,12 @@ void ArtOnFrame(void) {
         if (!LayerBpp(rule->layer))
             continue;
         Drawn *drawn = &g_drawn[i];
-        const bool steady = PaletteSteady(rule, &g_palettes[i]);
+        Look *look = &g_looks[i];
+        const bool steady = PaletteSteady(rule, &g_palettes[i], look);
         if (drawn->active) {
             /* Still this picture? Then check the tiles it was given are as it left them. */
             bool ours = true, intact = true;
-            for (int c = 0; c < drawn->cells && ours; c++) {
+            for (int c = 0; c < drawn->cells && ours && !look->sound; c++) {
                 ours = (g_ppu->vram[drawn->entry_at[c]] & 0x3FF) == drawn->tile[c];
                 for (int w = 0; ours && w < LayerBpp(rule->layer) * 4; w++) {
                     if (g_ppu->vram[(TileBase(rule->layer, drawn->tile[c]) + (uint32)w) & 0x7FFF] != drawn->words[c][w]) {
@@ -653,6 +750,7 @@ void ArtOnFrame(void) {
                     }
                 }
             }
+            look->sound = ours && intact;
             if (!ours) {
                 drawn->active = false;
             } else if (steady && (!intact || rule->logo && drawn->palettes != g_palettes[i])) {
@@ -662,7 +760,11 @@ void ArtOnFrame(void) {
             }
             continue;
         }
-        if (steady && HashRect(rule->layer, rule->x, rule->y, rule->w, rule->h) == rule->hash) {
+        if (steady && !look->hashed) {
+            look->hash = HashRect(rule->layer, rule->x, rule->y, rule->w, rule->h);
+            look->hashed = true;
+        }
+        if (steady && look->hash == rule->hash) {
             if (++g_steady[i] == STEADY_FRAMES) {
                 DrawRule(rule, drawn, true);
                 drawn->palettes = g_palettes[i];
