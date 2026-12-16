@@ -33,6 +33,7 @@ __pycache__/
 
 # Scaffold-generated and per-machine state
 /build-*/
+/platform/3ds/build/
 /dist/
 /saves/
 /rom_probe.json
