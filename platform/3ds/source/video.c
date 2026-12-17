@@ -15,7 +15,7 @@ enum {
     TOP_WIDTH = 400,
     BOTTOM_WIDTH = 320,
     TARGET_SIZE = 256,
-    CANVAS_RECTS = 5,  /* a see-through part, and the four sides round it */
+    CANVAS_RECTS = 3,  /* the middle, and each side, which can be see-through */
     EACH_SCREEN = 1 + CANVAS_RECTS,  /* the picture, and the canvas */
     SCREEN_RECTS = 2 * EACH_SCREEN,  /* after the picture's own */
     CANVAS_STRIDE = 512, CANVAS_ROWS = 256,
@@ -44,8 +44,7 @@ static Canvas g_canvases[2];
 static C3D_Tex g_canvas_textures[2];
 static bool g_canvas_changed[2];
 static struct {
-    VideoRect area;
-    int solid;
+    int width, solid;
 } g_see_through[2];
 static struct {
     VideoScreen picture;
@@ -229,7 +228,7 @@ static void DrawCanvas(int rect, VideoScreen screen, int left, int top, int righ
 static void DrawScreen(VideoScreen screen, C3D_Tex *picture, VideoSize size) {
     const Canvas *canvas = &g_canvases[screen];
     const int rects = screen * EACH_SCREEN;
-    const VideoRect *s = &g_see_through[screen].area;
+    const int sides = g_see_through[screen].width, right = canvas->width - sides;
     C3D_RenderTargetClear(g_screens[screen], C3D_CLEAR_COLOR, 0x000000FF, 0);
     C3D_FrameDrawOn(g_screens[screen]);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_projection, &g_to_screen[screen]);
@@ -245,28 +244,23 @@ static void DrawScreen(VideoScreen screen, C3D_Tex *picture, VideoSize size) {
         DrawTexture(rects, picture, VideoPictureRect(screen, size), (VideoRect){0, 0, PIC_WIDTH, PIC_HEIGHT}, 255);
     }
     C3D_AlphaTest(true, GPU_GREATER, 0);
-    if (!s->width) {
-        DrawCanvas(rects + 1, screen, 0, 0, canvas->width, canvas->height, 255);
+    DrawCanvas(rects + 1, screen, sides, 0, right, canvas->height, 255);
+    if (!sides)
         return;
-    }
-    const int right = s->left + s->width, bottom = s->top + s->height;
-    DrawCanvas(rects + 1, screen, 0, 0, canvas->width, s->top, 255);
-    DrawCanvas(rects + 2, screen, 0, s->top, s->left, bottom, 255);
-    DrawCanvas(rects + 3, screen, right, s->top, canvas->width, bottom, 255);
-    DrawCanvas(rects + 4, screen, 0, bottom, canvas->width, canvas->height, 255);
     /* The texture's alpha and the vertex's together, and what's there already for the rest. */
     C3D_TexEnv *env = C3D_GetTexEnv(0);
     C3D_TexEnvSrc(env, C3D_Alpha, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
     C3D_TexEnvFunc(env, C3D_Alpha, GPU_MODULATE);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ZERO);
-    DrawCanvas(rects + 5, screen, s->left, s->top, right, bottom, g_see_through[screen].solid);
+    DrawCanvas(rects + 2, screen, 0, 0, sides, canvas->height, g_see_through[screen].solid);
+    DrawCanvas(rects + 3, screen, right, 0, canvas->width, canvas->height, g_see_through[screen].solid);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
 }
 
 Canvas *VideoCanvas(VideoScreen screen) { return &g_canvases[screen]; }
 void VideoCanvasChanged(VideoScreen screen) { g_canvas_changed[screen] = true; }
-void VideoSeeThrough(VideoScreen screen, VideoRect area, int solid) {
-    g_see_through[screen].area = area;
+void VideoSeeThrough(VideoScreen screen, int width, int solid) {
+    g_see_through[screen].width = width;
     g_see_through[screen].solid = solid;
 }
 bool VideoPictureOnCpu(void) { return g_on_cpu; }

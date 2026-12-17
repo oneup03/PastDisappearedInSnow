@@ -271,13 +271,12 @@ void UiDrawMenu(Canvas *c) {
 
 enum { SCREEN_WIDTH = 320, SCREEN_HEIGHT = 240, HALF = SCREEN_HEIGHT / 2 };
 
-UiButton UiButtonAt(int x, int y, bool strips) {
-    if (!strips)
-        return x >= UI_BACK_X - UI_BACK_ROUND && y >= UI_BACK_Y - UI_BACK_ROUND ? UI_BUTTON_B : UI_NO_BUTTON;
-    if (x < UI_STRIP)
-        return y < HALF ? UI_BUTTON_MENU : UI_BUTTON_B;
-    if (x >= SCREEN_WIDTH - UI_STRIP)
+UiButton UiButtonAt(int x, int y, bool room) {
+    const int width = room ? UI_STRIP : UI_STRIP_OVER + UI_STRIP_ROUND;
+    if (x < width)
         return y < HALF ? UI_BUTTON_SCREEN : UI_BUTTON_START;
+    if (x >= SCREEN_WIDTH - width)
+        return y < HALF ? UI_BUTTON_MENU : UI_BUTTON_BACK;
     return UI_NO_BUTTON;
 }
 
@@ -302,12 +301,16 @@ static void TallLabel(Canvas *c, int x, int y, int width, int height, const char
     }
 }
 
-static void StripButton(Canvas *c, int x, int y, const char *text, bool lit, bool pressed) {
-    CanvasBox(c, x + 1, y + 1, UI_STRIP - 2, HALF - 2, pressed ? kPicked : kPanel, lit ? kPickedEdge : kEdge);
-    TallLabel(c, x, y, UI_STRIP, HALF, text, lit ? kGold : kInk);
+/* One of the four: at the left or the right, in the top half or the bottom. */
+static void StripButton(Canvas *c, bool right, bool below, bool room, const char *text, bool lit, bool pressed) {
+    const int width = room ? UI_STRIP : UI_STRIP_OVER, edge = room ? 1 : 0;
+    const int x = right ? SCREEN_WIDTH - width : 0, y = below ? HALF : 0;
+    CanvasBox(c, x + edge, y + 1, width - edge * 2, HALF - 2, pressed ? kPicked : kPanel,
+              lit || pressed ? kPickedEdge : kEdge);
+    TallLabel(c, x, y, width, HALF, text, lit ? kGold : kInk);
 }
 
-void UiDrawTouchScreen(Canvas *c, bool picture, bool strips, bool waiting, UiButton pressed) {
+void UiDrawTouchScreen(Canvas *c, bool picture, bool room, bool waiting, UiButton pressed) {
     c->language = g_ui.settings.language;
     CanvasFill(c, 0, 0, c->width, c->height, picture ? 0 : kBlack);
     if (!picture) {
@@ -315,16 +318,10 @@ void UiDrawTouchScreen(Canvas *c, bool picture, bool strips, bool waiting, UiBut
         CanvasTextCentred(c, 0, SCREEN_WIDTH, HALF - 16, Text(UI_TOUCH_HERE), kMuted);
         CanvasTextCentred(c, 0, SCREEN_WIDTH, HALF + 4, "A / L / R: OK", kMuted);
     }
-    if (!strips) {
-        const bool down = pressed == UI_BUTTON_B;
-        CanvasBox(c, UI_BACK_X, UI_BACK_Y, UI_BACK_WIDTH, UI_BACK_HEIGHT, down ? kPicked : kPanel, down ? kPickedEdge : kInk);
-        TallLabel(c, UI_BACK_X, UI_BACK_Y, UI_BACK_WIDTH, UI_BACK_HEIGHT, Text(UI_BACK), kInk);
-        return;
-    }
-    StripButton(c, 0, 0, Text(UI_MENU), false, pressed == UI_BUTTON_MENU);
-    StripButton(c, 0, HALF, "B", false, pressed == UI_BUTTON_B);
-    StripButton(c, SCREEN_WIDTH - UI_STRIP, 0, Text(UI_SCREEN), false, pressed == UI_BUTTON_SCREEN);
-    StripButton(c, SCREEN_WIDTH - UI_STRIP, HALF, waiting ? Text(UI_GO_ON) : "START", waiting, pressed == UI_BUTTON_START);
+    StripButton(c, false, false, room, Text(UI_SCREEN), false, pressed == UI_BUTTON_SCREEN);
+    StripButton(c, false, true, room, waiting ? Text(UI_GO_ON) : "START", waiting, pressed == UI_BUTTON_START);
+    StripButton(c, true, false, room, Text(UI_MENU), false, pressed == UI_BUTTON_MENU);
+    StripButton(c, true, true, room, Text(UI_GO_BACK), false, pressed == UI_BUTTON_BACK);
 }
 
 void UiDrawTopScreen(Canvas *c, const uint16 *title, int part) {

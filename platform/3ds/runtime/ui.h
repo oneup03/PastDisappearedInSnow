@@ -62,20 +62,18 @@ void UiDrawMenu(Canvas *touch);
 
 /* ---- round the picture */
 
-enum {
-    UI_STRIP = 32,  /* beside the picture on the touch screen, each side */
-    /* Where the picture leaves no room for those: a button to go back, to be shown see-through. It's a
-     * tab at the right of the game's text box, past where the text goes: the corner above has the
-     * icons in it. It answers a little way round as well. */
-    UI_BACK_WIDTH = 20, UI_BACK_HEIGHT = 64, UI_BACK_X = 320 - UI_BACK_WIDTH, UI_BACK_Y = 170, UI_BACK_ROUND = 4,
-};
-typedef enum UiButton { UI_NO_BUTTON, UI_BUTTON_MENU, UI_BUTTON_B, UI_BUTTON_SCREEN, UI_BUTTON_START } UiButton;
-UiButton UiButtonAt(int x, int y, bool strips);
+/* How wide the buttons at each side of the touch screen are. With room beside the picture they're as
+ * wide as that. Without, they go over its edges, to be shown see-through: the game leaves 11 of its
+ * pixels blank outside its frame, which is about 14 of the screen's, so they cover nothing there.
+ * Those answer a little further in as well, on the frame. */
+enum { UI_STRIP = 32, UI_STRIP_OVER = 14, UI_STRIP_ROUND = 4 };
+typedef enum UiButton { UI_NO_BUTTON, UI_BUTTON_SCREEN, UI_BUTTON_START, UI_BUTTON_MENU, UI_BUTTON_BACK } UiButton;
+UiButton UiButtonAt(int x, int y, bool room);
 
 /* The touch screen in the game. picture: it's there, and the canvas goes over it; otherwise this is
- * a pad to touch in its place. strips: whether there's room for buttons at the sides. waiting: time is. pressed: a
- * button that's down. */
-void UiDrawTouchScreen(Canvas *touch, bool picture, bool strips, bool waiting, UiButton pressed);
+ * a pad to touch in its place. room: whether there is any beside the picture for the buttons.
+ * waiting: time is. pressed: a button that's down. */
+void UiDrawTouchScreen(Canvas *touch, bool picture, bool room, bool waiting, UiButton pressed);
 
 /* The top screen when the picture isn't there. title: as big as it is, or NULL. part: or -1. */
 void UiDrawTopScreen(Canvas *top, const uint16 *title, int part);

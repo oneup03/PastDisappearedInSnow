@@ -44,8 +44,8 @@ press, and you can drag the hand along.
     SELECT                  put the picture on the other screen
     X or Y                  the menu: save, load, options
 
-Back, at the right of the text, is B. At the Exact size there's room for all
-the buttons beside the picture instead.
+Four buttons are always on the touch screen: SCREEN and START down the left,
+MENU and BACK down the right. BACK is B, and SCREEN is the same as SELECT.
 
 With the picture on the top screen, touching the other one only moves the hand
 or picks out a choice. A, L or R presses.

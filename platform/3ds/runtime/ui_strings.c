@@ -37,6 +37,10 @@ static const char *const kText[UI_STRINGS][UI_LANGUAGES] = {
     [UI_BACK] = {"Back",
         "\x96\xdf\x82\xe9",
         "\xe8\xbf\x94\xe5\x9b\x9e"},
+    /* 戻る | 返回 (on the button beside the picture) */
+    [UI_GO_BACK] = {"BACK",
+        "\x96\xdf\x82\xe9",
+        "\xe8\xbf\x94\xe5\x9b\x9e"},
     /* 前編 | 前篇 */
     [UI_PART1] = {"Part 1: Zenpen",
         "\x91O\x95\xd2",

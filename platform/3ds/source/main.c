@@ -124,8 +124,8 @@ static VideoScreen PictureScreen(void) {
 
 static VideoSize PictureSize(void) { return (VideoSize)g_ui.settings.size; }
 
-/* Beside the picture there's room for buttons, unless it's as tall as the screen. */
-static bool HaveStrips(void) { return g_ui.settings.picture_on_top || PictureSize() == VIDEO_EXACT; }
+/* Whether there's room for the buttons beside the picture, on the touch screen. */
+static bool HaveRoom(void) { return g_ui.settings.picture_on_top || PictureSize() == VIDEO_EXACT; }
 
 /* What's on the top screen, to leave it alone while that's the same. */
 static void DrawTopScreen(bool picture, bool toast) {
@@ -147,17 +147,15 @@ static void DrawTopScreen(bool picture, bool toast) {
 }
 
 static void DrawScreens(void) {
-    enum { SOLID = 112, SOLID_PRESSED = 200 };
+    enum { SOLID = 184 };
     Canvas *touch = VideoCanvas(VIDEO_BOTTOM);
     const VideoScreen picture = PictureScreen();
     const bool toast = g_toast && !g_menu;
-    VideoSeeThrough(VIDEO_BOTTOM, g_menu || HaveStrips() ? (VideoRect){0, 0, 0, 0}
-                    : (VideoRect){UI_BACK_X, UI_BACK_Y, UI_BACK_WIDTH, UI_BACK_HEIGHT},
-                    g_pressed == UI_BUTTON_B ? SOLID_PRESSED : SOLID);
+    VideoSeeThrough(VIDEO_BOTTOM, g_menu || HaveRoom() ? 0 : UI_STRIP_OVER, SOLID);
     if (g_menu)
         UiDrawMenu(touch);
     else
-        UiDrawTouchScreen(touch, picture == VIDEO_BOTTOM, HaveStrips(), g_waiting, g_pressed);
+        UiDrawTouchScreen(touch, picture == VIDEO_BOTTOM, HaveRoom(), g_waiting, g_pressed);
     if (toast && picture == VIDEO_BOTTOM)
         UiDrawToast(touch, UI_HOLDING);
     VideoCanvasChanged(VIDEO_BOTTOM);
@@ -167,7 +165,7 @@ static void DrawScreens(void) {
 /* Before something that takes a moment. */
 static void ShowLoading(void) {
     g_loaded = true;
-    VideoSeeThrough(VIDEO_BOTTOM, (VideoRect){0, 0, 0, 0}, 0);
+    VideoSeeThrough(VIDEO_BOTTOM, 0, 0);
     UiDrawNotice(VideoCanvas(VIDEO_BOTTOM), UI_LOADING);
     VideoCanvasChanged(VIDEO_BOTTOM);
     VideoShow(PictureScreen(), PictureSize(), false);
@@ -402,29 +400,31 @@ static u16 ReadPad(void) {
     return pad;
 }
 
+static bool g_touch_ours;  /* the stylus landed in the game, and not in a menu, and is still there */
+
 /* The stylus, on the picture or on a button beside it: whichever it landed on keeps it, until it's
  * lifted. A button is one press, however long it's touched. */
 static void ReadTouch(u16 *pad) {
     enum { PRESS_FRAMES = 4 };
-    static bool ours, on_picture;
+    static bool on_picture;
     static UiButton button;
     static int press_left;
     if (g_stylus.landed) {
-        ours = true;
-        button = UiButtonAt(g_stylus.x, g_stylus.y, HaveStrips());
+        g_touch_ours = true;
+        button = UiButtonAt(g_stylus.x, g_stylus.y, HaveRoom());
         on_picture = button == UI_NO_BUTTON;
-        press_left = button == UI_BUTTON_B || button == UI_BUTTON_START ? PRESS_FRAMES : 0;
+        press_left = button == UI_BUTTON_BACK || button == UI_BUTTON_START ? PRESS_FRAMES : 0;
     }
     if (!g_stylus.down)
-        ours = false;  /* (one that landed in a menu never was) */
+        g_touch_ours = false;
     const bool on_top = g_ui.settings.picture_on_top;
     const VideoRect r = VideoPictureRect(VIDEO_BOTTOM, on_top ? VIDEO_EXACT : PictureSize());
-    TouchSet(ours && on_picture, (g_stylus.x - r.left) * 256 / r.width, (g_stylus.y - r.top) * 224 / r.height, !on_top);
+    TouchSet(g_touch_ours && on_picture, (g_stylus.x - r.left) * 256 / r.width, (g_stylus.y - r.top) * 224 / r.height, !on_top);
     if (press_left > 0) {
         press_left--;
-        *pad |= button == UI_BUTTON_B ? 0x8000 : 0x1000;
+        *pad |= button == UI_BUTTON_BACK ? 0x8000 : 0x1000;
     }
-    const UiButton now = ours ? button : UI_NO_BUTTON;
+    const UiButton now = g_touch_ours ? button : UI_NO_BUTTON;
     if (now == g_pressed)
         return;
     g_pressed = now;
@@ -438,6 +438,7 @@ static void ReadTouch(u16 *pad) {
 
 static void OpenMenu(void) {
     g_menu = true;
+    g_touch_ours = false;
     g_pressed = UI_NO_BUTTON;
     Pause(true);
     UiOpenGameMenu();
