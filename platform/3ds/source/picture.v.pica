@@ -1,0 +1,36 @@
+; The picture's rectangles (picture.h), and the finished picture on a screen.
+.fvec projection[4]
+.constf k(0.00390625, 1.0, 0.0625, 0.0)   ; 1/256, 1, 1/16
+
+.out outpos position
+.out outclr color
+.out outtc0 texcoord0
+.out outtc1 texcoord1
+
+.alias inpos v0   ; x, y, depth
+.alias intex v1   ; u0, v0, u1, v1 in texels from the top left
+.alias inclr v2   ; 0-255
+
+.proc main
+    mov r0.xy, inpos.xy
+    mov r0.zw, k.wy
+    dp4 outpos.x, projection[0], r0
+    dp4 outpos.y, projection[1], r0
+    ; The GPU keeps minus this: 1/16 at the back, higher in front.
+    add r1.z, k.yyyy, inpos.zzzz
+    mul r1.z, k.zzzz, r1.zzzz
+    mov outpos.z, -r1.zzzz
+    mov outpos.w, k.yyyy
+
+    ; Texture memory starts at the top left, which is v = 1.
+    mul r2, k.xxxx, intex
+    mov outtc0.x, r2.x
+    add outtc0.y, k.yyyy, -r2.yyyy
+    mov outtc1.x, r2.z
+    add outtc1.y, k.yyyy, -r2.wwww
+
+    ; 1/255 = 1/256 * (1 + 1/256), near enough for 8 bits
+    mul r3, k.xxxx, inclr
+    mad outclr, r3, k.xxxx, r3
+    end
+.end

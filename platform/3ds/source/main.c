@@ -1,215 +1,188 @@
-/* The 3DS speed test.
- *
- * Runs the game's opening from a cold start, frames back to back with no pacing, no picture
- * and no sound, and times each RtRunFrame. The game is the player's own image on the SD card;
- * nothing of it is in this program. Results go to the screen and to speedtest.txt and
- * speedtest.bin beside it.
- *
- * Held at launch: R turns on a New 3DS's 804 MHz and L2 (off by default, so a New 3DS times
- * as an Old one); L adds the CPU's counters to each frame (Luma3DS 8 or later).
- */
+/* The 3DS version. So far: pick a part, and play it with the picture on either screen. No sound,
+ * touch, saves or menus yet. The game is the player's own, read from the SD card. */
 #include <3ds.h>
+#include <citro3d.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
-#include "buildinfo.h"
-#include "pmu.h"
-#include "probe.h"
-#include "report.h"
 #include "rt.h"
+#include "rt_game.h"
+#include "video.h"
 
 #define DATA_DIR "sdmc:/3ds/PastVanishedSnow"
 
 /* The main thread's stack for a .3dsx; the CIA's is StackSize in its RSF. */
 u32 __stacksize__ = 512 * 1024;
 
-enum {
-    MAX_FRAMES = 30000,
-    PROGRESS_EVERY = 120,
-    MINUTE = 60 * 60,
-    /* The clock starts at 59:59 of the hour before; the opening is 0:00 to here. */
-    END_CLOCK = (6 * 60 + 45) * 60,
-    /* aptMainLoop taking longer than this was HOME or sleep. */
-    SUSPENDED_MS = 100,
-};
+enum { PARTS = 3 };
+static const char *const kParts[PARTS] = {"zen", "chu", "kou"};
+static const char *const kPartNames[PARTS] = {"Zenpen", "Chuuhen", "Kouhen"};
 
-static void WaitForStart(void) {
+static VideoScreen g_picture_on = VIDEO_TOP;
+static PrintConsole g_console;
+
+static double Seconds(u64 ticks) { return (double)ticks / SYSCLOCK_ARM11; }
+
+/* The picture on one screen and text on the other. */
+static void SetScreens(void) {
+    gfxScreen_t picture = g_picture_on == VIDEO_TOP ? GFX_TOP : GFX_BOTTOM;
+    gfxScreen_t text = g_picture_on == VIDEO_TOP ? GFX_BOTTOM : GFX_TOP;
+    gfxSetScreenFormat(picture, GSP_BGR8_OES);
+    gfxSetDoubleBuffering(picture, true);
+    consoleInit(text, &g_console);
+}
+
+static u16 ReadPad(void) {
+    static const struct {
+        u32 key;
+        u16 button;
+    } kButtons[] = {
+        {KEY_B, 0x8000},    {KEY_START, 0x1000}, {KEY_UP, 0x0800}, {KEY_DOWN, 0x0400},
+        {KEY_LEFT, 0x0200}, {KEY_RIGHT, 0x0100}, {KEY_A, 0x0080},  {KEY_L, 0x0020},
+        {KEY_R, 0x0010},
+    };
+    u32 held = hidKeysHeld();
+    u16 pad = 0;
+    for (size_t i = 0; i < sizeof(kButtons) / sizeof(kButtons[0]); i++) {
+        if (held & kButtons[i].key)
+            pad |= kButtons[i].button;
+    }
+    return pad;
+}
+
+/* The part picked, or -1 to quit. */
+static int PickPart(void) {
+    bool there[PARTS];
+    int at = -1;
+    for (int i = PARTS - 1; i >= 0; i--) {
+        char path[96];
+        struct stat info;
+        snprintf(path, sizeof(path), "%s/images/%s.sfc", DATA_DIR, kParts[i]);
+        there[i] = stat(path, &info) == 0;
+        at = there[i] ? i : at;
+    }
     while (aptMainLoop()) {
         hidScanInput();
-        if (hidKeysDown() & KEY_START)
-            break;
-        gfxFlushBuffers();
-        gfxSwapBuffers();
+        u32 keys = hidKeysDown();
+        if (keys & KEY_START)
+            return -1;
+        if (at >= 0 && (keys & KEY_A))
+            return at;
+        int step = keys & KEY_DOWN ? 1 : keys & KEY_UP ? PARTS - 1 : 0;
+        for (int tries = 0; step && at >= 0 && tries < PARTS; tries++) {
+            at = (at + step) % PARTS;
+            if (there[at])
+                break;
+        }
+        printf("\x1b[H\nPastVanishedSnow\n\n");
+        for (int i = 0; i < PARTS; i++)
+            printf(" %c %s%s\x1b[K\n", i == at ? '>' : ' ', kPartNames[i], there[i] ? "" : " (not on the SD card)");
+        if (at < 0)
+            printf("\nCopy the images folder that the PC\nversion makes to\n%s/\n", DATA_DIR);
+        printf("\n%sSTART: quit\n", at < 0 ? "" : "A: play   ");
         gspWaitForVBlank();
     }
+    return -1;
 }
 
-static double Seconds(uint64 ticks) {
-    return (double)ticks / SYSCLOCK_ARM11;
-}
+/* How many frames to run before the next refresh, to keep time. The screen refreshes 59.83 times
+ * a second and the game's clock runs at 60.10, so it's one, and now and then two. */
+typedef struct Pacer {
+    u64 start;
+    u32 frames;
+} Pacer;
 
-static void Probes(Run *run) {
-    double mhz = ProbeClockMhz();
-    run->cpu_mhz = mhz > 500 ? 804 : 268;
-    double walk_8k = ProbeLoadWalk(8 * 1024);
-    double walk_128k = ProbeLoadWalk(128 * 1024);
-    double walk_1m = ProbeLoadWalk(1024 * 1024);
-    bool is_new = false;
-    APT_CheckNew3DS(&is_new);
-    Say("Clock about %.0f MHz (64 adds a pass)\n", mhz);
-    Say("Load walks: 8 KB %.1f ns, 128 KB %.1f ns, 1 MB %.1f ns\n", walk_8k, walk_128k, walk_1m);
-    /* A New 3DS's L2 serves 1 MB in about 36 ns; without it a load takes about 215. */
-    Say("L2 cache: %s\n", !is_new ? "none (Old 3DS)" : walk_1m < 100 ? "on" : "off");
-}
-
-static bool RunFrames(Run *run, bool pmu) {
-    /* The clock reads 0 while the game starts, then 59:59 of the hour before, then 0:00. */
-    bool seen_last_hour = false, seen_hour = false;
-    int next_minute = 0;
-    uint64 start = svcGetSystemTick();
-    printf("\n");
-    while (run->frames < run->capacity) {
-        uint32 before[3], after[3];
-        if (pmu)
-            PmuSelect(run->frames & 1, before);
-        uint64 t0 = svcGetSystemTick();
-        RtRunFrame(0);
-        uint64 t1 = svcGetSystemTick();
-        if (pmu) {
-            PmuRead(after);
-            PmuRecord *p = &run->pmu[run->frames];
-            p->cycles = after[0] - before[0];
-            p->event0 = after[1] - before[1];
-            p->event1 = after[2] - before[2];
-        }
-
-        /* Everything from here on is outside the frame's time. */
-        int clock = RtClockFrames();
-        RunAddFrame(run, t1 - t0, RtFrameStats(), clock);
-        if (clock >= 59 * MINUTE)
-            seen_last_hour = true;
-        if (seen_last_hour && clock < MINUTE)
-            seen_hour = true;
-        while (seen_hour && next_minute < MAX_HASHES && clock >= next_minute * MINUTE)
-            RunAddHash(run, next_minute++, clock, RtStateHash());
-        if (seen_hour && clock >= END_CLOCK)
-            break;
-
-        if (run->frames % PROGRESS_EVERY == 0) {
-            const FrameRecord *last = &run->records[run->frames - 1];
-            printf("\rframe %5d  clock %d:%02d  %5.2f ms ", run->frames, clock / MINUTE,
-                   clock / 60 % 60, last->us / 1000.0);
-            gfxFlushBuffers();
-            uint64 apt_start = svcGetSystemTick();
-            if (!aptMainLoop()) {
-                run->stopped = true;
-                run->seconds = Seconds(svcGetSystemTick() - start);
-                return false;
-            }
-            if (Seconds(svcGetSystemTick() - apt_start) * 1000 > SUSPENDED_MS)
-                run->suspensions++;
-            hidScanInput();
-            /* (held too: this looks only every 120 frames, seconds apart on a console) */
-            if ((hidKeysDown() | hidKeysHeld()) & KEY_START) {
-                run->stopped = true;
-                break;
-            }
-        }
+static int FramesDue(Pacer *pacer) {
+    static const double kRate = 60.0988;
+    enum { LOST = 15 };  /* this far behind, it was the HOME Menu or sleep: don't catch up */
+    u64 now = svcGetSystemTick();
+    double behind = pacer->start ? Seconds(now - pacer->start) * kRate - pacer->frames : LOST;
+    if (behind >= LOST || behind < -LOST) {
+        pacer->start = now;
+        pacer->frames = 0;
+        behind = 1;
     }
-    run->seconds = Seconds(svcGetSystemTick() - start);
-    printf("\n");
-    return true;
+    int due = behind >= 2.5 ? 3 : behind >= 1.5 ? 2 : behind > -0.5 ? 1 : 0;
+    pacer->frames += (u32)due;
+    return due;
 }
 
-/* A run with the CPU's counters has files of its own, so that it can follow a plain one. */
-static void ResultPath(char *out, size_t size, bool counters, const char *extension) {
-    snprintf(out, size, "%s/speedtest%s%s%s.%s", DATA_DIR, PVS_BUILD_TAG[0] ? "-" : "", PVS_BUILD_TAG,
-             counters ? "-counters" : "", extension);
+/* A line of times on the text screen, once a second. */
+static void Status(int part, double game_ms, int frames) {
+    static double game, build, gpu, worst;
+    static int count, shown, slow;
+    VideoTimes times = VideoLastTimes();
+    game += game_ms;
+    build += times.build;
+    gpu += times.gpu;
+    worst = game_ms + times.build > worst ? game_ms + times.build : worst;
+    slow += frames > 1;
+    shown++;
+    if (++count < 60)
+        return;
+    int clock = RtClockFrames();
+    printf("\x1b[H\n%s  %02d:%02d\x1b[K\n\nGame %5.2f ms  Build %5.2f ms\x1b[K\nGPU  %5.2f ms  Worst %5.2f ms\x1b[K\n"
+           "Caught up %d of %d\x1b[K\n\nSELECT: other screen\nX: size\n",
+           kPartNames[part], clock / 3600, clock / 60 % 60, game / count, build / count, gpu / count, worst, slow, shown);
+    game = build = gpu = worst = 0;
+    count = 0;
+}
+
+/* False to quit. */
+static bool Play(int part) {
+    const char *error = "";
+    VideoSize size = VIDEO_EXACT;
+    Pacer pacer = {0};
+    printf("\x1b[2J\n%s\n", kPartNames[part]);
+    if (!RtLoadPart(kParts[part], "en", &error)) {
+        printf("\n%s\n\nSTART: back\n", error);
+        while (aptMainLoop()) {
+            hidScanInput();
+            if (hidKeysDown() & KEY_START)
+                return true;
+            gspWaitForVBlank();
+        }
+        return false;
+    }
+    printf("\x1b[2J");
+    while (aptMainLoop()) {
+        C3D_FrameSync();
+        hidScanInput();
+        u32 keys = hidKeysDown();
+        if (keys & KEY_SELECT) {
+            g_picture_on = g_picture_on == VIDEO_TOP ? VIDEO_BOTTOM : VIDEO_TOP;
+            SetScreens();
+        }
+        if (keys & KEY_X)
+            size = (VideoSize)((size + 1) % VIDEO_SIZES);
+        int frames = FramesDue(&pacer);
+        u64 start = svcGetSystemTick();
+        for (int i = 0; i < frames; i++)
+            RtRunFrame(ReadPad());
+        double game_ms = Seconds(svcGetSystemTick() - start) * 1000;
+        if (frames)
+            VideoShow(g_picture_on, size);
+        Status(part, game_ms, frames);
+        if (RtPartEnded())
+            return part + 1 == PARTS || Play(part + 1);
+    }
+    return false;
 }
 
 int main(void) {
     gfxInitDefault();
-    consoleInit(GFX_TOP, NULL);
     consoleDebugInit(debugDevice_SVC);
-    gspWaitForVBlank();
-    hidScanInput();
-    uint32 held = hidKeysHeld();
-    bool speedup = held & KEY_R;
-    bool want_pmu = held & KEY_L;
-    if (speedup)
-        osSetSpeedupEnable(true);
-
-    static Run run;
-    run.speedup = speedup;
-    char text_path[128], records_path[128];
-    ResultPath(text_path, sizeof text_path, want_pmu, "txt");
-    ResultPath(records_path, sizeof records_path, want_pmu, "bin");
-
-    Say("PastVanishedSnow 3DS speed test%s%s\n", PVS_BUILD_TAG[0] ? ", build " : "", PVS_BUILD_TAG);
-    Say("Commit %s, gcc %s\n", PVS_BUILD_COMMIT, PVS_BUILD_GCC);
-    Say("Flags %s\n", PVS_BUILD_FLAGS);
-    bool emulator = ProbeEmulator();
-    int luma = ProbeLuma();
-    Say("%s%s, Luma3DS %s", ProbeModel(), emulator ? " (an emulator)" : "", luma ? "" : "none\n");
-    if (luma)
-        Say("%d.%d\n", luma / 100, luma % 100);
-    Say("New 3DS speed-up %s\n", speedup ? "asked for (R held)" : "not asked for");
-    Say("Heap %lu KB, linear heap %lu KB\n", (unsigned long)(envGetHeapSize() / 1024),
-        (unsigned long)(envGetLinearHeapSize() / 1024));
-    Probes(&run);
-
-    const char *why = NULL;
-    run.pmu_available = !emulator && luma >= 800;
-    bool pmu = false;
-    if (want_pmu) {
-        pmu = PmuStart(&why);
-        Say("CPU counters: %s%s\n", pmu ? "on, two events each frame in turn" : "off, ",
-            pmu ? "" : why);
-    }
-
     RtSetDataDir(DATA_DIR);
-    const char *error = "unknown";
-    uint64 load_start = svcGetSystemTick();
-    if (!RtLoadPart("zen", "en", &error)) {
-        Say("\nCan't load the game:\n%s\n\nExpected %s/images/zen.sfc, made by the PC version "
-            "(see README.txt).\n\nSTART: quit\n", error, DATA_DIR);
-        WriteReportWith(text_path, "");
-        WaitForStart();
-        goto out;
+    bool ready = VideoInit();
+    SetScreens();
+    if (!ready) {
+        printf("The GPU wouldn't start.\n");
+    } else {
+        for (int part; (part = PickPart()) >= 0 && Play(part);)
+            printf("\x1b[2J");
+        VideoExit();
     }
-    Say("Loaded images/zen.sfc in %.0f ms\n", Seconds(svcGetSystemTick() - load_start) * 1000);
-
-    run.capacity = MAX_FRAMES;
-    run.records = calloc(MAX_FRAMES, sizeof *run.records);
-    run.pmu = pmu ? calloc(MAX_FRAMES, sizeof *run.pmu) : NULL;
-    if (!run.records || (pmu && !run.pmu)) {
-        Say("Out of memory for the records.\nSTART: quit\n");
-        WaitForStart();
-        goto out;
-    }
-    /* Written now so that a run that never ends still leaves the above. */
-    WriteReportWith(text_path, "(Running: if the file ends here, the run didn't finish.)\n");
-    Say("Running the opening to 6:45, START stops\n");
-
-    /* Closed from the HOME Menu: still save what there is, then go. */
-    bool closing = !RunFrames(&run, pmu);
-    PmuStop();
-    Report(&run);
-    bool saved = WriteReportWith(text_path, "") && WriteRecords(records_path, &run);
-    Say("%s %s\n", saved ? "Saved" : "Couldn't save", text_path);
-    fprintf(stderr, "speedtest: report written\n");
-    if (closing)
-        goto out;
-    Say("START: quit\n");
-    WaitForStart();
-
-out:
-    PmuStop();
-    if (speedup)
-        osSetSpeedupEnable(false);
-    free(run.records);
-    free(run.pmu);
     gfxExit();
     return 0;
 }

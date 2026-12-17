@@ -1,10 +1,8 @@
-PastVanishedSnow for Nintendo 3DS: speed test
-=============================================
+PastVanishedSnow for Nintendo 3DS: work in progress
+===================================================
 
-This is not the game yet. It runs the opening of BS Tantei Club: Yuki ni Kieta
-Kako (Zenpen) from 0:00 to 6:45 of its clock as fast as it can, with no picture
-and no sound, and measures how long each frame takes. It tells us whether the
-3DS version can run at full speed on an Old 3DS.
+BS Tantei Club: Yuki ni Kieta Kako on the 3DS. So far all three parts run with
+their picture, in English. There's no sound, touch, saving or menus yet.
 
 The program holds none of the game. It reads your own copy from the SD card.
 
@@ -15,31 +13,22 @@ What you need on the SD card
     sdmc:/3ds/PastVanishedSnow/PastVanishedSnow.3dsx   (from this zip)
     sdmc:/3ds/PastVanishedSnow/translation/            (from this zip)
     sdmc:/3ds/PastVanishedSnow/assets/fonts/           (from this zip)
-    sdmc:/3ds/PastVanishedSnow/images/zen.sfc          (yours, see below)
+    sdmc:/3ds/PastVanishedSnow/images/                 (yours, see below)
 
-images/zen.sfc is the 1 MB image the PC version makes from your own Zenpen pack
-(python3 tools/setup.py, or tools/build_image.py, writes it to images/ in the
-PC version's folder). Copy it to the folder above. Don't share it: it is your
-copy of the game.
+images/ is the folder the PC version makes from your own packs (python3
+tools/setup.py, or tools/build_image.py): zen.sfc, chu.sfc and kou.sfc, 1 MB
+each. Any one of them is enough to play that part. Don't share them: they are
+your copy of the game.
 
-Unzip this zip at the root of the SD card. The CIA, if you use it instead of
-the .3dsx, reads the same folder.
+Unzip this zip at the root of the SD card, then add images/. The CIA, if you
+use it instead of the .3dsx, reads the same folder.
 
 
-Running it
-----------
+Controls
+--------
 
-Start it from the Homebrew Launcher (or install the CIA and start it from the
-HOME Menu). It runs for up to five minutes, then shows the results.
+    A, B, L, R, START, D-pad   as on the Super Famicom
+    SELECT                     put the picture on the other screen
+    X                          its size: exact, fitted, or stretched
 
-Held while it starts:
-    R   on a New 3DS, run at 804 MHz with the L2 cache (normally off, so a
-        New 3DS measures like an Old one)
-    L   also read the CPU's own counters each frame (needs Luma3DS 8 or later)
-
-START stops the run early, and quits once the results are shown.
-
-The results are saved beside it:
-    speedtest.txt   the report, to send back
-    speedtest.bin   every frame's time, for a closer look
-A run with L held writes speedtest-counters.txt and .bin instead.
+The screen without the picture shows the clock and how long each frame takes.

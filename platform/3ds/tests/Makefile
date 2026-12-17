@@ -24,9 +24,12 @@ CORE_SAN := $(SAN) -O0 -g1
 
 # The whole runtime on the PC, to compare with the PC version and count its work:
 #   make run && ./run ../../.. zen en 26000 --hash
+# and to check the picture against snesrecomp's renderer, which the PC version uses:
+#   mkdir -p build/wrong && ./run ../../.. zen en 220000 --picture build/wrong
 SRC_FILES := bsx_hle.c text.c font.c pacing.c script.c art.c endings.c title.c
-RUN_FLAGS := -std=gnu11 -O2 -g1 -w -fsigned-char -fno-strict-aliasing -MMD -MP -I../compat -I../runtime -I$(ROOT)/src
-RUN_OBJS := $(patsubst %.c,$(OUT)/run/%.o,$(notdir $(wildcard ../runtime/*.c ../runtime/host/*.c)) $(SRC_FILES))
+RUN_FLAGS := -std=gnu11 -O2 -g1 -w -fsigned-char -fno-strict-aliasing -MMD -MP -I. -I../compat -I../runtime -I$(ROOT)/src
+RUN_OBJS := $(patsubst %.c,$(OUT)/run/%.o,$(notdir $(wildcard ../runtime/*.c ../runtime/host/*.c)) $(SRC_FILES) check_picture.c reference_stubs.c) \
+            $(OUT)/run/reference.o $(OUT)/run/ref_ppu.o
 vpath %.c ../runtime ../runtime/host $(ROOT)/src
 
 PROGRAMS := cpu_fuzz cpu_fuzz_asan cpu_fuzz_lazy cpu_fuzz_lazy_asan
@@ -76,6 +79,13 @@ cpu_fuzz_lazy: $(OUT)/fuzz_lazy.o $(OUT)/core_lazy.o $(OUT)/ref.o
 cpu_fuzz_lazy_asan: $(OUT)/fuzz_lazy_asan.o $(OUT)/core_lazy_asan.o $(OUT)/ref_asan.o
 	$(CC) $(SAN) $^ -o $@
 
+# snesrecomp's renderer, with its own headers. (Both sides have a g_snes.)
+$(OUT)/run/reference.o: reference.c reference.h
+	@mkdir -p $(OUT)/run
+	$(CC) -std=gnu11 -O2 -w -Dg_snes=g_reference_snes -I$(REF_DIR)/.. -c $< -o $@
+$(OUT)/run/ref_ppu.o: $(REF_DIR)/ppu.c
+	@mkdir -p $(OUT)/run
+	$(CC) -std=gnu11 -O2 -w -Dg_snes=g_reference_snes -I$(REF_DIR)/.. -I$(REF_DIR) -c $< -o $@
 $(OUT)/run/%.o: %.c
 	@mkdir -p $(OUT)/run
 	$(CC) $(RUN_FLAGS) -c $< -o $@

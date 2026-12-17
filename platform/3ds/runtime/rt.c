@@ -105,6 +105,33 @@ static uint16 g_vram_address;
 static uint8 g_vmain, g_scroll_latch, g_cgram_latch, g_oam_latch;
 static uint16 g_cgram_index, g_oam_index;  /* in bytes */
 static bool g_vram_changed, g_cgram_changed;  /* to something else, since the last frame */
+static unsigned g_picture_changes;            /* the same, since picture.c last asked */
+
+/* Bands, as they come. A write during line L shows from the next line, which is row L. */
+enum { ROWS = 224 };
+static RtBand g_bands[RT_MAX_BANDS];
+static int g_band_count, g_open_row;
+
+static void CloseBand(int row) {
+    if (g_open_row < ROWS && row > g_open_row) {
+        /* (too many: the last one stretches, with the latest registers) */
+        RtBand *band = &g_bands[g_band_count < RT_MAX_BANDS ? g_band_count++ : RT_MAX_BANDS - 1];
+        band->row = g_open_row;
+        band->regs = g_the_ppu.regs;
+        g_open_row = row;
+    }
+}
+
+const RtBand *RtBands(int *count) {
+    *count = g_band_count;
+    return g_bands;
+}
+
+unsigned RtPictureChanges(void) {
+    unsigned changes = g_picture_changes;
+    g_picture_changes = 0;
+    return changes;
+}
 
 static void VramStep(void) {
     static const uint8 kSteps[4] = {1, 32, 128, 128};
@@ -151,6 +178,11 @@ static void ScrollWrite(uint16 *scroll, uint8 value, bool horizontal) {
 
 static void PpuWrite(uint8 reg, uint8 value) {
     Ppu *ppu = &g_the_ppu;
+    if ((reg < 0x15 || reg > 0x22) && (reg < 0x02 || reg > 0x04)) {
+        int line = LineNow();
+        if (line < VBLANK_LINE)
+            CloseBand(line);
+    }
     switch (reg) {
     case 0x00: ppu->inidisp = value; break;
     case 0x01: ppu->obsel = value; break;
@@ -523,6 +555,9 @@ static void Reset(void) {
     memset(g_ram, 0, sizeof(g_ram));
     memset(&g_the_ppu, 0, sizeof(g_the_ppu));
     g_vram_changed = g_cgram_changed = true;
+    g_picture_changes = RT_VRAM_CHANGED | RT_PALETTE_CHANGED;
+    g_band_count = 0;
+    g_open_row = 0;
     memset(g_dma, 0, sizeof(g_dma));
     memset(g_apu_port, 0, sizeof(g_apu_port));
     g_apu = APU_READY;
@@ -609,6 +644,8 @@ static void ArtBeforeFrame(void) {
     bool held = LayersHeld() && !g_vram_changed;
     if (!held || g_cgram_changed)
         settled = 0;
+    if (settled < ART_SETTLE_FRAMES)
+        g_picture_changes |= RT_VRAM_CHANGED;  /* the art rules write to it themselves */
     g_vram_changed = g_cgram_changed = false;
     if (settled < ART_SETTLE_FRAMES) {
         settled++;
@@ -624,6 +661,8 @@ void RtRunFrame(uint16 pad) {
     c->instructions = 0;
     ArtBeforeFrame();
     g_ram[WRAM_PVS_PART] = (uint8)g_part;
+    g_band_count = 0;
+    g_open_row = 0;
 
     int32 now = g_over;
     g_latched = now;
@@ -650,6 +689,8 @@ void RtRunFrame(uint16 pad) {
         LatchIrq(now);
     }
     g_over = now - FIELD_CLOCKS;
+    CloseBand(ROWS);
+    g_picture_changes |= (g_vram_changed ? RT_VRAM_CHANGED : 0u) | (g_cgram_changed ? RT_PALETTE_CHANGED : 0u);
     g_stats.instructions = c->instructions;
 }
 

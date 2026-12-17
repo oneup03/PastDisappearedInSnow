@@ -50,7 +50,13 @@ RecompReturn HleMouseY(CpuState *cpu);
 RecompReturn HleMouseX(CpuState *cpu) { return NoMotion(cpu); }
 RecompReturn HleMouseY(CpuState *cpu) { return NoMotion(cpu); }
 
-void SessionRequestNextPart(void) { fprintf(stderr, "[rt] the part has ended\n"); }
+static bool g_part_ended;
+void SessionRequestNextPart(void) { g_part_ended = true; }
+bool RtPartEnded(void) {
+    bool ended = g_part_ended;
+    g_part_ended = false;
+    return ended;
+}
 void SessionCheckFiles(SessionFiles *files) { *files = (SessionFiles){0}; }
 const char *SessionPartName(int part) {
     (void)part;
