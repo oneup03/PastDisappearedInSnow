@@ -1,18 +1,22 @@
 /* Runs the 3DS runtime on a PC, to check it against the PC version and to count its work.
  *
  * usage: run <data dir> <part> <language> <frames> [--hash] [--dump <mm:ss:ff> <file>]... [--stats <file>]
- *            [--picture <dir>] [--press <seed>]
+ *            [--picture <dir>] [--press <seed>] [--looks <file>]
+ *            [--sound <file>]
  *
  * --hash prints RtStateHash() at each whole minute of the game's clock. --dump saves the state the
  * first time the clock reads that, or the picture if the file is a .ppm. --stats writes a line a
  * frame. --picture checks every frame's picture (check_picture.h) and saves the wrong ones there.
- * --press presses buttons at random, to get to what no input never shows. */
+ * --press presses buttons at random, to get to what no input never shows. --looks writes a line for
+ * each frame that looks different from the last: compare two builds' to see if they draw the same.
+ * --sound writes what's heard (host_sound.h). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "check_picture.h"
+#include "host_sound.h"
 #include "picture.h"
 #include "rt.h"
 
@@ -32,6 +36,19 @@ static uint16 RandomPad(uint32 *seed) {
     return held;
 }
 
+static void Look(FILE *f, int frame) {
+    static uint32 pixels[PIC_WIDTH * PIC_HEIGHT], last;
+    PictureDraw(pixels);
+    uint32 hash = 2166136261u;
+    for (int i = 0; i < PIC_WIDTH * PIC_HEIGHT; i++)
+        hash = (hash ^ pixels[i]) * 16777619u;
+    if (hash != last) {
+        int clock = RtClockFrames();
+        fprintf(f, "%d\t%02d:%02d.%02d\t%08x\n", frame, clock / 3600, clock / 60 % 60, clock % 60, hash);
+    }
+    last = hash;
+}
+
 static bool Dump(const char *path) {
     static uint32 pixels[PIC_WIDTH * PIC_HEIGHT];
     size_t length = strlen(path);
@@ -45,7 +62,7 @@ static bool Dump(const char *path) {
 int main(int argc, char **argv) {
     if (argc < 5) {
         fprintf(stderr, "usage: run <data dir> <part> <language> <frames> [--hash] [--dump mm:ss:ff file] [--stats file] "
-                        "[--picture dir] [--press seed]\n");
+                        "[--picture dir] [--press seed] [--looks file] [--sound file]\n");
         return 2;
     }
     struct {
@@ -54,8 +71,9 @@ int main(int argc, char **argv) {
     } dumps[MAX_DUMPS];
     int dump_count = 0;
     bool hash = false;
-    FILE *stats = NULL;
+    FILE *stats = NULL, *looks = NULL;
     const char *picture_dir = NULL;
+    bool sound = false;
     uint32 seed = 0;
     for (int i = 5; i < argc; i++) {
         if (strcmp(argv[i], "--hash") == 0) {
@@ -64,6 +82,10 @@ int main(int argc, char **argv) {
             stats = fopen(argv[++i], "w");
         } else if (strcmp(argv[i], "--picture") == 0 && i + 1 < argc) {
             picture_dir = argv[++i];
+        } else if (strcmp(argv[i], "--looks") == 0 && i + 1 < argc) {
+            looks = fopen(argv[++i], "w");
+        } else if (strcmp(argv[i], "--sound") == 0 && i + 1 < argc) {
+            sound = HostSoundOpen(argv[++i]);
         } else if (strcmp(argv[i], "--press") == 0 && i + 1 < argc) {
             seed = (uint32)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(argv[i], "--dump") == 0 && i + 2 < argc && dump_count < MAX_DUMPS) {
@@ -83,17 +105,25 @@ int main(int argc, char **argv) {
     int frames = atoi(argv[4]), last_clock = -1;
     uint64 instructions = 0;
     if (stats)
-        fprintf(stats, "frame\tclock\tinstructions\ttraps\tdma\tio\tparked\n");
+        fprintf(stats, "frame\tclock\tinstructions\ttraps\tdma\tio\tparked\tus\n");
     clock_t start = clock();
     for (int i = 0; i < frames; i++) {
+        struct timespec before, after;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &before);
         RtRunFrame(seed ? RandomPad(&seed) : 0);
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &after);
         if (picture_dir)
             CheckPicture(picture_dir, i);
+        if (looks)
+            Look(looks, i);
+        if (sound)
+            HostSoundFrame();
         const RtStats *s = RtFrameStats();
         int now = RtClockFrames();
         instructions += s->instructions;
         if (stats)
-            fprintf(stats, "%d\t%d\t%u\t%u\t%u\t%u\t%u\n", i, now, s->instructions, s->traps, s->dma_bytes, s->io, s->parked);
+            fprintf(stats, "%d\t%d\t%u\t%u\t%u\t%u\t%u\t%.1f\n", i, now, s->instructions, s->traps, s->dma_bytes, s->io, s->parked,
+                    (double)(after.tv_sec - before.tv_sec) * 1e6 + (double)(after.tv_nsec - before.tv_nsec) / 1e3);
         if (now == last_clock)
             continue;
         if (hash && now % 3600 == 0)
@@ -112,6 +142,10 @@ int main(int argc, char **argv) {
            seconds * 1e6 / frames, (double)instructions / frames, now / 3600, now / 60 % 60, now % 60);
     if (stats)
         fclose(stats);
+    if (looks)
+        fclose(looks);
+    if (sound)
+        HostSoundClose();
     if (picture_dir) {
         const PictureTotals *t = PictureCheckTotals();
         printf("pictures: %d frames, %d distinct; wrong: CPU %d, GPU %d (worst %d); %d sent to the CPU\n", t->frames,

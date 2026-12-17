@@ -8,3 +8,9 @@
 [submodule "minimp3"]
 	path = minimp3
 	url = https://github.com/lieff/minimp3.git
+[submodule "qoa"]
+	path = qoa
+	url = https://github.com/phoboslab/qoa.git
+[submodule "platform/3ds/opendsp"]
+	path = platform/3ds/opendsp
+	url = https://github.com/Cellenseres/OpenDSP.git

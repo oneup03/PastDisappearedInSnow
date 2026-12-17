@@ -43,6 +43,10 @@ add_executable(BsTanteiClubSNESRecomp
     src/game_rtl.c
     src/gen_stubs.c
     src/audio.c
+    src/audio_cues.c
+    src/audio_files.c
+    src/export_3ds.c
+    src/game_sounds.c
     src/audio_reader.c
     src/audio_import.c
     src/bsx_hle.c
@@ -104,6 +108,7 @@ snesrecomp_target_mod_catalog(BsTanteiClubSNESRecomp ${CMAKE_SOURCE_DIR}/mods/pr
 target_include_directories(BsTanteiClubSNESRecomp PRIVATE
     ${SNESRECOMP_RUNNER_INCLUDE_DIRS}
     ${CMAKE_SOURCE_DIR}/minimp3
+    ${CMAKE_SOURCE_DIR}/qoa
     # common_rtl.c includes "config.h": the desktop key-map / Config contract
     # the framework host supplies (snesrecomp_target_desktop_host below).
     ${SNESRECOMP_ROOT}/runner/src/desktop

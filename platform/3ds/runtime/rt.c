@@ -12,11 +12,14 @@
 #include <string.h>
 
 #include "art.h"
+#include "audio.h"
 #include "bsx_wram.h"
 #include "common_rtl.h"
 #include "cpu_state.h"
 #include "endings.h"
+#include "game_sound_player.h"
 #include "host_paths.h"
+#include "pacing.h"
 #include "rt_cpu.h"
 #include "rt_game.h"
 #include "session.h"
@@ -232,8 +235,8 @@ static void PpuWrite(uint8 reg, uint8 value) {
 /* READY says $BBAA and waits for a program. RECEIVING answers every byte's number with itself:
  * the bytes of a block are numbered from 0, so any other number starts a block, and one with 0 in
  * port 1 means there are no more and runs the program. RUNNING is the game's driver: $FE or $FD
- * asks it for a new program, and port 3 says which of the two requests, music (port 0) and effect
- * (port 1), it has taken. */
+ * asks it for the second bank of sounds, and port 3 says which of the two requests, music (port 0)
+ * and effect (port 1), it has taken. */
 static enum { APU_READY, APU_RECEIVING, APU_RUNNING } g_apu;
 static uint8 g_apu_port[4], g_apu_next;
 
@@ -246,12 +249,17 @@ static uint8 ApuRead(int port) {
 }
 
 static void ApuWrite(int port, uint8 value) {
+    const uint8 was = g_apu_port[port];
     g_apu_port[port] = value;
+    if (g_apu == APU_RUNNING && port < 2 && value && value != was && value != 0xFE && value != 0xFD)
+        GameSoundAsk(port == 0, value);
     if (port != 0)
         return;
     if (g_apu == APU_RUNNING) {
         if (value == 0xFE || value == 0xFD)
             g_apu = APU_READY;
+        if (value == 0xFD)
+            GameSoundsSecondBank();
     } else if (g_apu == APU_RECEIVING && value == g_apu_next) {
         g_apu_next++;
     } else if (g_apu == APU_RECEIVING || value != 0xFE) {
@@ -609,6 +617,7 @@ bool RtLoadPart(const char *part, const char *language, const char **error) {
         return false;
     }
     g_part = number;
+    GameSoundsLoad(part);
     RtGameSetLanguage(language);
     TextSetLanguage(language);
     TextOnImageLoaded(number);
@@ -661,6 +670,7 @@ void RtRunFrame(uint16 pad) {
     c->instructions = 0;
     ArtBeforeFrame();
     g_ram[WRAM_PVS_PART] = (uint8)g_part;
+    AudioOnFrame(g_ram, g_part, PacingIsHolding(), false);
     g_band_count = 0;
     g_open_row = 0;
 

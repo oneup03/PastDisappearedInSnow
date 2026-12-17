@@ -1,5 +1,5 @@
-/* The 3DS version. So far: pick a part, and play it with the picture on either screen. No sound,
- * touch, saves or menus yet. The game is the player's own, read from the SD card. */
+/* The 3DS version. So far: pick a part, and play it with its sound, with the picture on either
+ * screen. No touch, saves or menus yet. The game is the player's own, read from the SD card. */
 #include <3ds.h>
 #include <citro3d.h>
 #include <stdio.h>
@@ -8,6 +8,7 @@
 
 #include "rt.h"
 #include "rt_game.h"
+#include "sound.h"
 #include "video.h"
 
 #define DATA_DIR "sdmc:/3ds/PastVanishedSnow"
@@ -79,7 +80,7 @@ static int PickPart(void) {
         for (int i = 0; i < PARTS; i++)
             printf(" %c %s%s\x1b[K\n", i == at ? '>' : ' ', kPartNames[i], there[i] ? "" : " (not on the SD card)");
         if (at < 0)
-            printf("\nCopy the images folder that the PC\nversion makes to\n%s/\n", DATA_DIR);
+            printf("\nExport the game from the PC version\n(see README.txt), and copy it to\n%s/\n", DATA_DIR);
         printf("\n%sSTART: quit\n", at < 0 ? "" : "A: play   ");
         gspWaitForVBlank();
     }
@@ -176,11 +177,14 @@ int main(void) {
     RtSetDataDir(DATA_DIR);
     bool ready = VideoInit();
     SetScreens();
+    if (!SoundInit())
+        fprintf(stderr, "[sound] the DSP wouldn't start: no sound\n");
     if (!ready) {
         printf("The GPU wouldn't start.\n");
     } else {
         for (int part; (part = PickPart()) >= 0 && Play(part);)
             printf("\x1b[2J");
+        SoundExit();
         VideoExit();
     }
     gfxExit();

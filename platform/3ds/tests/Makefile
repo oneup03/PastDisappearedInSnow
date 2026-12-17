@@ -26,9 +26,10 @@ CORE_SAN := $(SAN) -O0 -g1
 #   make run && ./run ../../.. zen en 26000 --hash
 # and to check the picture against snesrecomp's renderer, which the PC version uses:
 #   mkdir -p build/wrong && ./run ../../.. zen en 220000 --picture build/wrong
-SRC_FILES := bsx_hle.c text.c font.c pacing.c script.c art.c endings.c title.c
-RUN_FLAGS := -std=gnu11 -O2 -g1 -w -fsigned-char -fno-strict-aliasing -MMD -MP -I. -I../compat -I../runtime -I$(ROOT)/src
-RUN_OBJS := $(patsubst %.c,$(OUT)/run/%.o,$(notdir $(wildcard ../runtime/*.c ../runtime/host/*.c)) $(SRC_FILES) check_picture.c reference_stubs.c) \
+SRC_FILES := bsx_hle.c text.c font.c pacing.c script.c art.c endings.c title.c audio.c audio_cues.c loop_clean.c
+RUN_FLAGS := -std=gnu11 -O2 -g1 -w -ffunction-sections -fsigned-char -fno-strict-aliasing -MMD -MP -I. -I../compat -I../runtime -I$(ROOT)/src \
+             -I$(ROOT)/minimp3 -I$(ROOT)/qoa
+RUN_OBJS := $(patsubst %.c,$(OUT)/run/%.o,$(notdir $(wildcard ../runtime/*.c ../runtime/host/*.c)) $(SRC_FILES) check_picture.c reference_stubs.c host_sound.c) \
             $(OUT)/run/reference.o $(OUT)/run/ref_ppu.o
 vpath %.c ../runtime ../runtime/host $(ROOT)/src
 
@@ -90,7 +91,7 @@ $(OUT)/run/%.o: %.c
 	@mkdir -p $(OUT)/run
 	$(CC) $(RUN_FLAGS) -c $< -o $@
 run: $(RUN_OBJS)
-	$(CC) $^ -lm -o $@
+	$(CC) $^ -Wl,--gc-sections -lm -o $@
 -include $(wildcard $(OUT)/run/*.d)
 
 # The sanitizer builds are slower, so they run fewer tests.

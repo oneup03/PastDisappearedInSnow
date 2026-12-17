@@ -2,6 +2,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "types.h"
+
 /* One program, three parts. See src/session.c. */
 enum { PART_ZENPEN, PART_CHUUHEN, PART_KOUHEN, PART_COUNT };
 
@@ -33,6 +35,12 @@ typedef struct SessionFiles {
     bool recording[PART_COUNT];
 } SessionFiles;
 void SessionCheckFiles(SessionFiles *files);
+
+/* Finds the player's files and takes in any new recordings, without starting the game. */
+void SessionFindFiles(void);
+
+/* A part's image, to free, or NULL. */
+uint8 *SessionReadImage(int part, size_t *size);
 
 /* The parts' names, "Zenpen" and so on. */
 const char *SessionPartName(int part);

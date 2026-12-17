@@ -2,7 +2,7 @@ PastVanishedSnow for Nintendo 3DS: work in progress
 ===================================================
 
 BS Tantei Club: Yuki ni Kieta Kako on the 3DS. So far all three parts run with
-their picture, in English. There's no sound, touch, saving or menus yet.
+their picture and sound, in English. There's no touch, saving or menus yet.
 
 The program holds none of the game. It reads your own copy from the SD card.
 
@@ -14,14 +14,22 @@ What you need on the SD card
     sdmc:/3ds/PastVanishedSnow/translation/            (from this zip)
     sdmc:/3ds/PastVanishedSnow/assets/fonts/           (from this zip)
     sdmc:/3ds/PastVanishedSnow/images/                 (yours, see below)
+    sdmc:/3ds/PastVanishedSnow/audio/                  (yours, see below)
+    sdmc:/3ds/PastVanishedSnow/data/                   (yours, see below)
 
-images/ is the folder the PC version makes from your own packs (python3
-tools/setup.py, or tools/build_image.py): zen.sfc, chu.sfc and kou.sfc, 1 MB
-each. Any one of them is enough to play that part. Don't share them: they are
-your copy of the game.
+The PC version makes the last three from your own game and recordings. With
+that set up and working, run it like this, with any folder you like:
 
-Unzip this zip at the root of the SD card, then add images/. The CIA, if you
-use it instead of the .3dsx, reads the same folder.
+    BsTanteiClubSNESRecomp --export-3ds my-3ds-files
+
+It takes a while the first time, as it cleans up the recordings. Then copy the
+3ds folder inside my-3ds-files to the root of the SD card: about 400 MB. Don't
+share it: it is your copy of the game.
+
+Unzip this zip at the root of the SD card too. The CIA, if you use it instead
+of the .3dsx, reads the same folder.
+
+Without recordings the game has only the sounds it makes itself.
 
 
 Controls

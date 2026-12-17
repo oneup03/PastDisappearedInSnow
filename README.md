@@ -204,10 +204,12 @@ and `lint` report what's left and what doesn't fit.
 Our own code is MIT. It builds on [snesrecomp](https://github.com/RetroPortingToolKit/snesrecomp)
 and [recomp-ui](https://github.com/mstan/recomp-ui), so see [LICENSE](LICENSE) for which files
 that covers: snesrecomp is PolyForm Noncommercial, which means builds are for noncommercial
-use only. MP3 decoding is [minimp3](https://github.com/lieff/minimp3) (CC0). Japanese text
-uses the public-domain Shinonome font, and Chinese text the
-[Fusion Pixel](https://github.com/TakWolf/fusion-pixel-font) font (SIL Open Font License),
-both kept in [assets/fonts](assets/fonts). The Chinese font is cut down to the characters
+use only. MP3 decoding is [minimp3](https://github.com/lieff/minimp3) (CC0). The 3DS version, still
+being written, keeps its audio as [QOA](https://github.com/phoboslab/qoa) (MIT) and plays it through
+[OpenDSP](https://github.com/Cellenseres/OpenDSP) (BSD 2-Clause). Japanese text uses the
+public-domain Shinonome font, and Chinese text the
+[Fusion Pixel](https://github.com/TakWolf/fusion-pixel-font) font (SIL Open Font License), both kept in
+[assets/fonts](assets/fonts). The Chinese font is cut down to the characters
 the translation uses: `tools/subset_font.py` cuts it again from the full font when that changes.
 
 This is an unofficial fan project, not affiliated with or endorsed by Nintendo. The game, its

@@ -110,7 +110,7 @@ void SessionOnShutdown(void) {
     RtlSaveSnapshot(path);
 }
 
-static uint8 *ReadPartImage(int part, size_t *size) {
+uint8 *SessionReadImage(int part, size_t *size) {
     char path[1100];
     snprintf(path, sizeof(path), "%s/%s.sfc", g_image_dir, kParts[part].key);
     FILE *f = fopen(path, "rb");
@@ -135,7 +135,7 @@ static uint8 *ReadPartImage(int part, size_t *size) {
 static bool SwitchToPart(int part) {
     const SnesProgramModule *module = snes_program_module_find(kParts[part].module_id);
     size_t size = 0;
-    uint8 *image = ReadPartImage(part, &size);
+    uint8 *image = SessionReadImage(part, &size);
     if (!module || !image) {
         fprintf(stderr, "[session] part %s is not available\n", kParts[part].key);
         free(image);
@@ -246,9 +246,13 @@ static void ImportRecordings(void) {
     SoundtrackSetDirectory(soundtrack_dir);
 }
 
-static void ApplyStart(void) {
+void SessionFindFiles(void) {
     FindImageDir();
     ImportRecordings();
+}
+
+static void ApplyStart(void) {
+    SessionFindFiles();
     /* Development aids: PVS_PACING=unlimited and PVS_START_PART=<key>. */
     const char *pacing = getenv("PVS_PACING");
     if (pacing && strcmp(pacing, "unlimited") == 0)

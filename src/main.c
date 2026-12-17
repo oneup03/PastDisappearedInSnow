@@ -27,6 +27,7 @@
 
 #include "host_main.h"
 #include "desktop/sdl_compat.h"
+#include "export_3ds.h"
 #include "game_rtl.h"
 #include "options.h"
 #include "session.h"
@@ -93,6 +94,12 @@ int main(int argc, char **argv)
     for (int i = 1; i + 1 < argc; i++) {
         if (strcmp(argv[i], "--rom") == 0)
             SessionSetLaunchedRom(argv[i + 1]);
+    }
+    for (int i = 1; i + 1 < argc; i++) {
+        if (strcmp(argv[i], "--export-3ds") == 0) {
+            SessionFindFiles();
+            return Export3ds(argv[i + 1]) ? 0 : 1;
+        }
     }
     /* The host sets this too, but only after the launcher has started SDL without it, so the
      * launcher heard a gamepad only while its window had focus: on a Steam Deck, not until

@@ -11,7 +11,7 @@ import cue_sounds as cs
 from audit_renders import load
 from common import read, R
 
-PIECE = 30.0       # seconds at most in a piece: kFilteredPiece in src/audio.c
+PIECE = 30.0       # seconds at most in a piece: kFilteredPiece in src/audio_cues.c
 SHOWS = 4.0        # dB: a typed character that still shows
 
 

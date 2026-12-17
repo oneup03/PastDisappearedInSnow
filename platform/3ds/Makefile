@@ -38,11 +38,11 @@ TARGET := PastVanishedSnow
 OBJDIR := $(OUT)/obj
 
 # --- sources -------------------------------------------------------------------------
-SRC_FILES := bsx_hle.c text.c font.c pacing.c script.c art.c endings.c title.c
+SRC_FILES := bsx_hle.c text.c font.c pacing.c script.c art.c endings.c title.c audio.c audio_cues.c loop_clean.c
 LOCAL_C   := $(sort $(wildcard runtime/*.c))
 APP_C     := $(sort $(wildcard source/*.c))
 SHARED    := $(patsubst %.c,$(OBJDIR)/%.o,$(LOCAL_C)) $(patsubst %.c,$(OBJDIR)/src/%.o,$(SRC_FILES)) \
-             $(OBJDIR)/source/video.o $(OBJDIR)/picture_shbin.o
+             $(OBJDIR)/source/video.o $(OBJDIR)/source/sound.o $(OBJDIR)/picture_shbin.o
 OBJS      := $(SHARED) $(OBJDIR)/source/main.o
 CHECK_OBJS := $(SHARED) $(OBJDIR)/tests/check_gpu.o
 
@@ -52,10 +52,12 @@ ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 # -fsigned-char: src/ is written on x86, where char is signed.
 CFLAGS = $(ARCH) -mword-relocations -ffunction-sections -fdata-sections \
          -O2 -g -std=gnu11 -fno-strict-aliasing -fsigned-char -Wall \
-         -Icompat -Iruntime -I$(SRC) -Isource -I$(OBJDIR) -I$(CTRULIB)/include \
+         -Icompat -Iruntime -I$(SRC) -Isource -I$(OBJDIR) -I$(TOP)/minimp3 -I$(TOP)/qoa \
+         -Iopendsp/library/include -I$(CTRULIB)/include \
          -D__3DS__ -DNDEBUG
 LDFLAGS = -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections -Wl,-Map,$(OBJDIR)/$(notdir $@).map
-LIBS    := -L$(CTRULIB)/lib -lcitro3d -lctru -lm
+OPENDSP := opendsp/library/lib/libopendsp.a
+LIBS    := $(OPENDSP) -L$(CTRULIB)/lib -lcitro3d -lctru -lm
 
 # The app's own files are held to -Wextra too.
 $(patsubst %.c,$(OBJDIR)/%.o,$(APP_C) $(LOCAL_C)): CFLAGS += -Wextra
@@ -77,11 +79,15 @@ $(OBJDIR)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) -MMD -MP $(CFLAGS) -c -o $@ $<
 
-$(OBJDIR)/$(TARGET).elf: $(OBJS)
+# Only its firmware for the DSP, not its music decoders.
+$(OPENDSP):
+	$(MAKE) -C opendsp/library DEVKITPRO=$(DEVKITPRO) CODEC_BANKS= lib/libopendsp.a
+
+$(OBJDIR)/$(TARGET).elf: $(OBJS) $(OPENDSP)
 	$(CC) $(LDFLAGS) $(OBJS) $(LIBS) -o $@
 
 check: $(OUT)/$(TARGET)-check.3dsx
-$(OUT)/$(TARGET)-check.3dsx: $(CHECK_OBJS)
+$(OUT)/$(TARGET)-check.3dsx: $(CHECK_OBJS) $(OPENDSP)
 	$(CC) $(LDFLAGS) $(CHECK_OBJS) $(LIBS) -o $(OBJDIR)/check.elf
 	$(_3DSXTOOL) $(OBJDIR)/check.elf $@
 
@@ -127,6 +133,9 @@ dist: $(OUT)/$(TARGET).3dsx
 	cp $(OUT)/$(TARGET).3dsx $(DATA_DIR)/$(TARGET).3dsx
 	cp tools/README.txt $(DATA_DIR)/README.txt
 	cp $(TOP)/LICENSE $(DATA_DIR)/LICENSE.txt
+	mkdir -p $(DATA_DIR)/licenses
+	cp opendsp/LICENSE $(DATA_DIR)/licenses/OpenDSP.txt
+	cp $(TOP)/qoa/LICENSE $(DATA_DIR)/licenses/QOA.txt
 	@cd $(TOP) && git ls-files -z translation assets/fonts | \
 	    xargs -0 -I{} sh -c 'mkdir -p "platform/3ds/$(DATA_DIR)/$$(dirname "{}")" && cp "{}" "platform/3ds/$(DATA_DIR)/{}"'
 	@test -d $(DATA_DIR)/translation/en && test -d $(DATA_DIR)/assets/fonts || { echo "dist: translation/ or assets/fonts/ missing" >&2; exit 1; }

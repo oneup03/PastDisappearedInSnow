@@ -1,39 +1,28 @@
-/* What src/ calls that isn't here yet: sound, the launcher's options, the stylus, the next part. */
+/* What src/ calls that isn't here yet: the launcher's options, the stylus, the next part. */
 #include "rt_game.h"
 
 #include <stdio.h>
 
-#include "audio.h"
 #include "bsx_wram.h"
 #include "cpu_state.h"
 #include "mouse.h"
 #include "options.h"
 #include "session.h"
+#include "soundtrack.h"
 
 static char g_language[16] = "en";
 
 void RtGameSetLanguage(const char *language) { snprintf(g_language, sizeof(g_language), "%s", language); }
 const char *OptionsLanguage(void) { return g_language; }
-const char *OptionsAudioSource(void) { return "rom"; }
+const char *OptionsAudioSource(void) { return "recording"; }
 
-/* No recording: every sound the game asks for would be its own. */
-bool AudioRecordingCoversMusic(const uint8 *ram, int music) {
-    (void)ram;
-    (void)music;
-    return false;
+/* Albums in place of the broadcast's music are the PC version's only. */
+float SoundtrackOnFrame(int part, int loop) {
+    (void)part, (void)loop;
+    return 0;
 }
-
-bool AudioRecordingCoversEffect(const uint8 *ram, int sound) {
-    (void)ram;
-    (void)sound;
-    return false;
-}
-
-bool AudioTraceMedia(const uint8 *ram, double *media) {
-    (void)ram;
-    *media = -1;
-    return false;
-}
+void SoundtrackStop(void) {}
+void SoundtrackShutdown(void) {}
 
 void MouseOnFrame(uint8 *ram) { (void)ram; }
 
