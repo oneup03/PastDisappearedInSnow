@@ -72,6 +72,20 @@ jobs:
           path: .cache/toolchain-pack
           key: cmake-clang-v1-${{ matrix.artifact }}-latest
 
+      # GitHub's Windows image has lost its unzip, and the script below then tries GNU tar, which
+      # can't read a zip. It calls `unzip -q <file> -d <folder>`.
+      - name: Stand in for unzip
+        if: runner.os == 'Windows'
+        run: |
+          command -v unzip && exit 0
+          mkdir -p "$RUNNER_TEMP/unzip"
+          cat > "$RUNNER_TEMP/unzip/unzip" <<'SH'
+          #!/usr/bin/env bash
+          exec 7z x -y -bso0 -bsp0 "-o$(cygpath -w "$4")" "$(cygpath -w "$2")"
+          SH
+          chmod +x "$RUNNER_TEMP/unzip/unzip"
+          cygpath -w "$RUNNER_TEMP/unzip" >> "$GITHUB_PATH"
+
       # The build tools the player's own rebuild uses, so a pack that can't build fails here.
       - name: Fetch the toolchain
         run: bash snesrecomp/tools/ci/fetch_toolchain.sh --artifact "${{ matrix.artifact }}"
