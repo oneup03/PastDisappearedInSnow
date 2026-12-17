@@ -280,12 +280,8 @@ UiButton UiButtonAt(int x, int y, bool room) {
     return UI_NO_BUTTON;
 }
 
-/* A label goes down its button, a character at a time, where it doesn't fit across. */
+/* A label goes down its button, a character at a time. */
 static void TallLabel(Canvas *c, int x, int y, int width, int height, const char *text, uint16 ink) {
-    if (CanvasTextWidth(c, text) <= width - 4) {
-        CanvasTextCentred(c, x, width, y + (height - CANVAS_TEXT_HEIGHT) / 2, text, ink);
-        return;
-    }
     const bool wide = c->language == UI_JAPANESE && (uint8)text[0] >= 0x80, utf8 = c->language != UI_JAPANESE;
     char one[5];
     int count = 0, length = (int)strlen(text);
@@ -297,7 +293,10 @@ static void TallLabel(Canvas *c, int x, int y, int width, int height, const char
         memcpy(one, text + at, (size_t)bytes);
         one[bytes] = 0;
         at += bytes;
-        CanvasTextCentred(c, x, width, row, one, ink);
+        if (wide && !strcmp(one, "\x81\x5b"))  /* a long vowel's bar stands up in text that goes down */
+            CanvasFill(c, x + width / 2, row + 1, 1, CANVAS_TEXT_HEIGHT - 3, ink);
+        else
+            CanvasTextCentred(c, x, width, row, one, ink);
     }
 }
 
