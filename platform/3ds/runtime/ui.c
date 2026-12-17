@@ -271,7 +271,9 @@ void UiDrawMenu(Canvas *c) {
 
 enum { SCREEN_WIDTH = 320, SCREEN_HEIGHT = 240, HALF = SCREEN_HEIGHT / 2 };
 
-UiButton UiButtonAt(int x, int y) {
+UiButton UiButtonAt(int x, int y, bool strips) {
+    if (!strips)
+        return x >= UI_BACK_X - UI_BACK_ROUND && y >= UI_BACK_Y - UI_BACK_ROUND ? UI_BUTTON_B : UI_NO_BUTTON;
     if (x < UI_STRIP)
         return y < HALF ? UI_BUTTON_MENU : UI_BUTTON_B;
     if (x >= SCREEN_WIDTH - UI_STRIP)
@@ -279,12 +281,10 @@ UiButton UiButtonAt(int x, int y) {
     return UI_NO_BUTTON;
 }
 
-/* A strip's label goes down it, a character at a time, where it doesn't fit across. */
-static void StripButton(Canvas *c, int x, int y, const char *text, bool lit, bool pressed) {
-    const uint16 ink = lit ? kGold : kInk;
-    CanvasBox(c, x + 1, y + 1, UI_STRIP - 2, HALF - 2, pressed ? kPicked : kPanel, lit ? kPickedEdge : kEdge);
-    if (CanvasTextWidth(c, text) <= UI_STRIP - 4) {
-        CanvasTextCentred(c, x, UI_STRIP, y + (HALF - CANVAS_TEXT_HEIGHT) / 2, text, ink);
+/* A label goes down its button, a character at a time, where it doesn't fit across. */
+static void TallLabel(Canvas *c, int x, int y, int width, int height, const char *text, uint16 ink) {
+    if (CanvasTextWidth(c, text) <= width - 4) {
+        CanvasTextCentred(c, x, width, y + (height - CANVAS_TEXT_HEIGHT) / 2, text, ink);
         return;
     }
     const bool wide = c->language == UI_JAPANESE && (uint8)text[0] >= 0x80, utf8 = c->language != UI_JAPANESE;
@@ -292,14 +292,19 @@ static void StripButton(Canvas *c, int x, int y, const char *text, bool lit, boo
     int count = 0, length = (int)strlen(text);
     for (int at = 0; at < length; count++)
         at += wide ? 2 : utf8 && (uint8)text[at] >= 0xE0 ? 3 : 1;
-    int row = y + (HALF - count * (CANVAS_TEXT_HEIGHT + 1)) / 2;
+    int row = y + (height - count * (CANVAS_TEXT_HEIGHT + 1)) / 2;
     for (int at = 0; at < length; row += CANVAS_TEXT_HEIGHT + 1) {
         int bytes = wide ? 2 : utf8 && (uint8)text[at] >= 0xE0 ? 3 : 1;
         memcpy(one, text + at, (size_t)bytes);
         one[bytes] = 0;
         at += bytes;
-        CanvasTextCentred(c, x, UI_STRIP, row, one, ink);
+        CanvasTextCentred(c, x, width, row, one, ink);
     }
+}
+
+static void StripButton(Canvas *c, int x, int y, const char *text, bool lit, bool pressed) {
+    CanvasBox(c, x + 1, y + 1, UI_STRIP - 2, HALF - 2, pressed ? kPicked : kPanel, lit ? kPickedEdge : kEdge);
+    TallLabel(c, x, y, UI_STRIP, HALF, text, lit ? kGold : kInk);
 }
 
 void UiDrawTouchScreen(Canvas *c, bool picture, bool strips, bool waiting, UiButton pressed) {
@@ -307,23 +312,29 @@ void UiDrawTouchScreen(Canvas *c, bool picture, bool strips, bool waiting, UiBut
     CanvasFill(c, 0, 0, c->width, c->height, picture ? 0 : kBlack);
     if (!picture) {
         CanvasBox(c, UI_STRIP + 2, 8, SCREEN_WIDTH - UI_STRIP * 2 - 4, SCREEN_HEIGHT - 16, kBack, kEdge);
-        CanvasTextCentred(c, 0, SCREEN_WIDTH, HALF - 6, Text(UI_TOUCH_HERE), kMuted);
+        CanvasTextCentred(c, 0, SCREEN_WIDTH, HALF - 16, Text(UI_TOUCH_HERE), kMuted);
+        CanvasTextCentred(c, 0, SCREEN_WIDTH, HALF + 4, "A / L / R: OK", kMuted);
     }
-    if (!strips)
+    if (!strips) {
+        const bool down = pressed == UI_BUTTON_B;
+        CanvasBox(c, UI_BACK_X, UI_BACK_Y, UI_BACK_WIDTH, UI_BACK_HEIGHT, down ? kPicked : kPanel, down ? kPickedEdge : kInk);
+        TallLabel(c, UI_BACK_X, UI_BACK_Y, UI_BACK_WIDTH, UI_BACK_HEIGHT, Text(UI_BACK), kInk);
         return;
+    }
     StripButton(c, 0, 0, Text(UI_MENU), false, pressed == UI_BUTTON_MENU);
     StripButton(c, 0, HALF, "B", false, pressed == UI_BUTTON_B);
     StripButton(c, SCREEN_WIDTH - UI_STRIP, 0, Text(UI_SCREEN), false, pressed == UI_BUTTON_SCREEN);
     StripButton(c, SCREEN_WIDTH - UI_STRIP, HALF, waiting ? Text(UI_GO_ON) : "START", waiting, pressed == UI_BUTTON_START);
 }
 
-void UiDrawTopScreen(Canvas *c, const uint8 *title, int part) {
+void UiDrawTopScreen(Canvas *c, const uint16 *title, int part) {
     static const UiString kParts[UI_PARTS] = {UI_PART1, UI_PART2, UI_PART3};
-    enum { TITLE_X = (400 - 256) / 2, TITLE_Y = (240 - 224) / 2, PART_Y = 150 };
+    enum { PART_Y = 162 };  /* under the logo, over the mountains */
     c->language = g_ui.settings.language;
-    CanvasFill(c, 0, 0, c->width, c->height, kBlack);
     if (title)
-        CanvasPicture(c, TITLE_X, TITLE_Y, title);
+        CanvasPicture(c, title);
+    else
+        CanvasFill(c, 0, 0, c->width, c->height, kBlack);
     if (part >= 0)
         CanvasTextCentred(c, 0, c->width, PART_Y, Text(kParts[part]), kGold);
 }

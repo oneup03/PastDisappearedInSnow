@@ -17,8 +17,9 @@ void TitleCancel(void);
 /* SnesDesktopHostGame.publish_native_field. */
 void TitlePublishField(uint8_t *field, unsigned number);
 
-/* The title screen by itself, as a picture: 256x224, B,G,R,A. */
-void TitleDrawScreen(uint8_t *field);
+/* The title screen by itself, as a picture: B,G,R,A, at the game's 256x224 or anything up to 400
+ * across, which has more of the sky and the mountains in it. */
+void TitleDrawScreen(uint8_t *field, int width, int height);
 
 /* The English for the game's title card: logo and subtitle into a cleared 256x224 B,G,R,A
  * field, centred, from the top. Pixels left with alpha 0 are untouched. */

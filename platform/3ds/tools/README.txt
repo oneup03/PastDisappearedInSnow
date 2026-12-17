@@ -35,15 +35,20 @@ Playing
 -------
 
 Touch the picture to move the hand there and press A. Touch one of a list of
-choices to pick it. Touch anywhere to move the text along.
+choices to pick it. Touch anywhere to move the text along. Each touch is one
+press, and you can drag the hand along.
 
-    A, B, L, R, START       as on the Super Famicom
+    A, B, START             as on the Super Famicom
+    L, R                    the hand to the middle, and to the icons
     D-pad, Circle Pad       move the hand
     SELECT                  put the picture on the other screen
     X or Y                  the menu: save, load, options
 
-The same buttons are beside the picture on the touch screen. With the picture
-on the top screen, the touch screen is a pad for the hand.
+Back, at the right of the text, is B. At the Exact size there's room for all
+the buttons beside the picture instead.
+
+With the picture on the top screen, touching the other one only moves the hand
+or picks out a choice. A, L or R presses.
 
 In Real Time the story goes as it did on the air, and doesn't wait for you. In
 Unlimited Time it waits before each event until you press START.

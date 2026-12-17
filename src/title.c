@@ -20,8 +20,8 @@
 #include "session.h"
 
 enum {
-    WIDTH = 256,
-    HEIGHT = 224,
+    GAME_WIDTH = 256, GAME_HEIGHT = 224,
+    MOST_WIDTH = 400,   /* the top screen of a 3DS */
     PAD_BUTTONS = 0xFFF0,   /* the low four bits say what kind of controller it is */
     CLOCK_MINUTE_ROLLED = 0x40,
     FRAMES_HELD = 2,
@@ -29,8 +29,7 @@ enum {
     COVER_FRAMES_AFTER_JOIN = 100,
     FADE_FRAMES = 24,
     BLINK_FRAMES = 40,
-    SNOWFLAKES = 90,
-    LOGO_SCALE = 3,
+    SNOWFLAKES = 90,    /* on a picture of the game's size */
 };
 
 static bool g_waiting, g_covering, g_fading;
@@ -102,11 +101,18 @@ typedef struct Rgb {
 } Rgb;
 
 static uint8 *g_field;
+static int g_width = GAME_WIDTH, g_height = GAME_HEIGHT;
+
+static void DrawOn(uint8 *field, int width, int height) {
+    g_field = field;
+    g_width = width;
+    g_height = height;
+}
 
 static void Put(int x, int y, Rgb c) {
-    if (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT)
+    if (x < 0 || y < 0 || x >= g_width || y >= g_height)
         return;
-    uint8 *p = g_field + (y * WIDTH + x) * 4;
+    uint8 *p = g_field + (y * g_width + x) * 4;
     p[0] = (uint8)fminf(255.0f, c.b);
     p[1] = (uint8)fminf(255.0f, c.g);
     p[2] = (uint8)fminf(255.0f, c.r);
@@ -125,22 +131,22 @@ static float Noise(unsigned n) {
 
 static void DrawSky(void) {
     const Rgb top = {6, 10, 34}, low = {38, 52, 96};
-    for (int y = 0; y < HEIGHT; y++) {
-        Rgb c = Mix(top, low, (float)y / HEIGHT);
-        for (int x = 0; x < WIDTH; x++)
+    for (int y = 0; y < g_height; y++) {
+        Rgb c = Mix(top, low, (float)y / g_height);
+        for (int x = 0; x < g_width; x++)
             Put(x, y, c);
     }
     /* Two ridges of peaks, the far one paler, with snow on the upper slopes. */
     for (int layer = 0; layer < 2; layer++) {
         const Rgb rock = layer ? (Rgb){12, 16, 32} : (Rgb){28, 36, 66};
         const Rgb snow = layer ? (Rgb){170, 182, 215} : (Rgb){120, 135, 178};
-        const float base = layer ? 226.0f : 210.0f;
-        const int peaks = layer ? 9 : 7;
-        for (int x = 0; x < WIDTH; x++) {
+        const float base = (layer ? 226.0f : 210.0f) + (g_height - GAME_HEIGHT);
+        const int peaks = (layer ? 9 : 7) * g_width / GAME_WIDTH;
+        for (int x = 0; x < g_width; x++) {
             /* The highest of a few triangular peaks, roughened a little. */
-            float top = HEIGHT;
+            float top = g_height;
             for (int k = 0; k < peaks; k++) {
-                float cx = (k + 0.5f) * WIDTH / peaks + 30.0f * (Noise((unsigned)(k * 31 + layer * 7)) - 0.5f);
+                float cx = (k + 0.5f) * g_width / peaks + 30.0f * (Noise((unsigned)(k * 31 + layer * 7)) - 0.5f);
                 float height = (layer ? 26.0f : 34.0f) + 22.0f * Noise((unsigned)(k * 17 + layer * 5 + 3));
                 float slope = 0.55f + 0.6f * Noise((unsigned)(k * 3 + layer * 11 + (x > cx)));
                 float y = base - height + fabsf(x - cx) * slope;
@@ -149,18 +155,19 @@ static void DrawSky(void) {
             }
             top += 1.5f * Noise((unsigned)(x * 13 + layer)) + 2.0f * sinf(x * 0.3f + layer);
             float snow_line = top + (layer ? 4.0f : 10.0f) + 5.0f * Noise((unsigned)(x / 3 * 5 + layer * 3));
-            for (int y = (int)top; y < HEIGHT; y++)
+            for (int y = (int)top; y < g_height; y++)
                 Put(x, y, y < snow_line && y < base - 8 ? snow : rock);
         }
     }
 }
 
 static void DrawSnow(unsigned frame) {
-    for (int i = 0; i < SNOWFLAKES; i++) {
+    const int flakes = SNOWFLAKES * (g_width * g_height) / (GAME_WIDTH * GAME_HEIGHT);
+    for (int i = 0; i < flakes; i++) {
         float speed = 0.25f + 0.5f * Noise((unsigned)i * 3u + 1u);
         float drift = 6.0f * sinf(frame * 0.02f + i);
-        int x = (int)(Noise((unsigned)i * 7u) * WIDTH + drift) % WIDTH;
-        int y = (int)(Noise((unsigned)i * 11u) * HEIGHT + frame * speed) % HEIGHT;
+        int x = (int)(Noise((unsigned)i * 7u) * g_width + drift) % g_width;
+        int y = (int)(Noise((unsigned)i * 11u) * g_height + frame * speed) % g_height;
         Rgb flake = {235, 240, 255};
         Put(x, y, flake);
         if (speed > 0.55f)
@@ -239,7 +246,7 @@ static bool CellPixel(const Cell *cell, int x, int y) {
 }
 
 /* Text into a mask, for the logo's outline and shading. */
-enum { MASK_W = WIDTH, MASK_H = 64 };
+enum { MASK_W = MOST_WIDTH, MASK_H = 64 };
 static uint8 g_mask[MASK_H][MASK_W];
 
 static void MaskText(const char *text, int scale, int left, int top) {
@@ -265,7 +272,7 @@ static bool MaskAt(int x, int y) {
 static void DrawLogo(const char *text, int y0, int scale) {
     const int top = 4;
     int width = TextWidth(text, scale);
-    MaskText(text, scale, (WIDTH - width) / 2, top);
+    MaskText(text, scale, (g_width - width) / 2, top);
     const Rgb outline = {10, 20, 70}, shadow = {4, 6, 20};
     const Rgb light = {250, 252, 255}, mid = {150, 200, 255}, deep = {50, 110, 230};
     for (int y = 0; y < MASK_H; y++) {
@@ -329,7 +336,7 @@ static void DrawTextAt(const char *text, int pen, int y0, Rgb colour, bool lean)
 /* Text with a dark outline all round, to read over the snowy ridges. */
 static void DrawOutlined(const char *text, int y0, Rgb colour) {
     Cell cells[MAX_CELLS];
-    int count = Layout(text, cells), pen = (WIDTH - TextWidth(text, 1)) / 2;
+    int count = Layout(text, cells), pen = (g_width - TextWidth(text, 1)) / 2;
     const Rgb edge = {8, 12, 34};
     for (int pass = 0; pass < 2; pass++) {
         int x0 = pen;
@@ -354,11 +361,11 @@ static void DrawOutlined(const char *text, int y0, Rgb colour) {
 }
 
 static void DrawText(const char *text, int y0, Rgb colour) {
-    DrawTextAt(text, (WIDTH - TextWidth(text, 1)) / 2, y0, colour, false);
+    DrawTextAt(text, (g_width - TextWidth(text, 1)) / 2, y0, colour, false);
 }
 
 static void DrawItalic(const char *text, int y0, Rgb colour) {
-    DrawTextAt(text, (WIDTH - TextWidth(text, 1)) / 2, y0, colour, true);
+    DrawTextAt(text, (g_width - TextWidth(text, 1)) / 2, y0, colour, true);
 }
 
 /* The font has no copyright sign. */
@@ -469,35 +476,38 @@ static void DrawTitle(bool prompt) {
     const Rgb pale = {230, 236, 255}, gold = {255, 230, 120};
     DrawSky();
     DrawSnow(g_frame);
+    /* A bigger logo where there's room, with what's under it lower by as much. */
+    const int scale = g_width >= MOST_WIDTH ? 4 : 3, letters = GLYPH_ROWS * scale;
+    const int one_line = 44, two_lines = 30, prompt_at = 150;
     if (strcmp(OptionsLanguage(), "ja") == 0) {
         /* BS探偵倶楽部, 〜雪に消えた過去〜, なにかキーを押してください */
-        DrawLogo("BS\x92\x54\x92\xe3\x8b\xe4\x8a\x79\x95\x94", 44, LOGO_SCALE);
-        DrawItalic("\x81\x60\x90\xe1\x82\xc9\x8f\xc1\x82\xa6\x82\xbd\x89\xdf\x8b\x8e\x81\x60", 106, pale);
+        DrawLogo("BS\x92\x54\x92\xe3\x8b\xe4\x8a\x79\x95\x94", one_line, scale);
+        DrawItalic("\x81\x60\x90\xe1\x82\xc9\x8f\xc1\x82\xa6\x82\xbd\x89\xdf\x8b\x8e\x81\x60", one_line + letters + 26, pale);
         if (prompt)
             DrawText("\x82\xc8\x82\xc9\x82\xa9\x83\x4c\x81\x5b\x82\xf0\x89\x9f\x82\xb5\x82\xc4"
-                     "\x82\xad\x82\xbe\x82\xb3\x82\xa2", 150, gold);
+                     "\x82\xad\x82\xbe\x82\xb3\x82\xa2", prompt_at, gold);
     } else if (strncmp(OptionsLanguage(), "zh", 2) == 0) {
         /* BS侦探俱乐部, ～消失在雪中的过去～, 请按任意键 */
-        DrawLogo("BS\xe4\xbe\xa6\xe6\x8e\xa2\xe4\xbf\xb1\xe4\xb9\x90\xe9\x83\xa8", 44, LOGO_SCALE);
+        DrawLogo("BS\xe4\xbe\xa6\xe6\x8e\xa2\xe4\xbf\xb1\xe4\xb9\x90\xe9\x83\xa8", one_line, scale);
         DrawItalic("\xef\xbd\x9e\xe6\xb6\x88\xe5\xa4\xb1\xe5\x9c\xa8\xe9\x9b\xaa\xe4\xb8\xad\xe7\x9a\x84"
-                   "\xe8\xbf\x87\xe5\x8e\xbb\xef\xbd\x9e", 106, pale);
+                   "\xe8\xbf\x87\xe5\x8e\xbb\xef\xbd\x9e", one_line + letters + 26, pale);
         if (prompt)
-            DrawText("\xe8\xaf\xb7\xe6\x8c\x89\xe4\xbb\xbb\xe6\x84\x8f\xe9\x94\xae", 150, gold);
+            DrawText("\xe8\xaf\xb7\xe6\x8c\x89\xe4\xbb\xbb\xe6\x84\x8f\xe9\x94\xae", prompt_at, gold);
     } else {
-        DrawLogo("BS", 30, LOGO_SCALE);
-        DrawLogo("Detective Club", 66, LOGO_SCALE);
-        DrawItalic("~ The Past That Disappeared in the Snow ~", 112, pale);
+        DrawLogo("BS", two_lines, scale);
+        DrawLogo("Detective Club", two_lines + letters, scale);
+        DrawItalic("~ The Past That Disappeared in the Snow ~", two_lines + 2 * letters + 10, pale);
         if (prompt)
-            DrawText("Press any key", 150, gold);
+            DrawText("Press any key", prompt_at, gold);
     }
     const char *line = "1988, 1989, 1997 Nintendo";
-    int left = (WIDTH - (TextWidth(line, 1) + 9)) / 2;
-    DrawCopyright(left, 211 + 2, (Rgb){200, 205, 225});
-    DrawTextAt(line, left + 9, 211, (Rgb){200, 205, 225}, false);
+    int left = (g_width - (TextWidth(line, 1) + 9)) / 2;
+    DrawCopyright(left, g_height - 13 + 2, (Rgb){200, 205, 225});
+    DrawTextAt(line, left + 9, g_height - 13, (Rgb){200, 205, 225}, false);
 }
 
-void TitleDrawScreen(uint8_t *field) {
-    g_field = field;
+void TitleDrawScreen(uint8_t *field, int width, int height) {
+    DrawOn(field, width, height);
     DrawTitle(false);
 }
 
@@ -506,7 +516,7 @@ void TitlePublishField(uint8_t *field, unsigned number) {
     (void)number;
     if (!g_waiting && !g_covering && !g_fading)
         return;
-    g_field = field;
+    DrawOn(field, GAME_WIDTH, GAME_HEIGHT);
     g_frame++;
     DrawTitle(g_waiting && g_frame / BLINK_FRAMES % 2 == 0);
     static char status[2][96];
@@ -521,7 +531,7 @@ void TitlePublishField(uint8_t *field, unsigned number) {
     if (g_fading) {
         /* Fade the title to black; the game's own fade-in follows. */
         float keep = (float)g_fade / FADE_FRAMES;
-        for (int i = 0; i < WIDTH * HEIGHT; i++) {
+        for (int i = 0; i < GAME_WIDTH * GAME_HEIGHT; i++) {
             for (int c = 0; c < 3; c++)
                 field[i * 4 + c] = (uint8)(field[i * 4 + c] * keep);
         }
@@ -533,7 +543,7 @@ void TitlePublishField(uint8_t *field, unsigned number) {
 /* The logo and the line under it, for the game's own title card (src/art.c): drawn into a
  * cleared 256x224 field, centred across it, letters at the top. */
 void TitleDrawCard(uint8_t *field, const char *logo, const char *subtitle) {
-    g_field = field;
+    DrawOn(field, GAME_WIDTH, GAME_HEIGHT);
     const int scale = 2;
     DrawLogo(logo, -2, scale);
     DrawItalic(subtitle, GLYPH_ROWS * scale + 3, (Rgb){230, 236, 255});

@@ -26,5 +26,5 @@ void CanvasTextCentred(Canvas *c, int x, int width, int y, const char *text, uin
 /* A language's name in itself, whatever language the canvas is in, ending at x. */
 void CanvasLanguageName(Canvas *c, int right, int y, UiLanguage language, uint16 colour);
 
-/* A 256x224 picture as src/title.c draws them: B, G, R, A. */
-void CanvasPicture(Canvas *c, int x, int y, const uint8 *bgra);
+/* A picture as big as the canvas, as its own pixels. */
+void CanvasPicture(Canvas *c, const uint16 *pixels);

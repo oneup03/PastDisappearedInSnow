@@ -34,7 +34,8 @@ static const char *const kParts[UI_PARTS] = {"zen", "chu", "kou"};
 
 static bool g_playing;   /* a part is loaded and going; otherwise it's the title */
 static bool g_menu;      /* a menu is open over it */
-static uint8 *g_title;   /* the title as a picture, in the language */
+static uint16 *g_title;  /* the title as a picture for the top screen, in the language */
+static bool g_title_new;
 static int g_toast;      /* frames left of the notice that time is waiting */
 static bool g_waiting;
 static bool g_loaded;    /* something has been, since the last frame: not one to time */
@@ -58,24 +59,34 @@ static void LogStep(const char *what) {
     fclose(f);
 }
 
+enum { SLOWEST = 8 };
+typedef struct SlowFrame {
+    double ms, game;  /* all of it, and the game's share */
+    int part, clock;
+} SlowFrame;
+
 /* How it has gone, written as the player leaves: for working out what a console made of it. */
 static struct {
     int frames, late;        /* late: over a refresh's 16.7 ms */
-    double total, worst;     /* ms, the GPU's own work aside */
-    int worst_part, worst_clock;
+    double total;            /* ms, the GPU's own work aside */
+    SlowFrame slowest[SLOWEST];  /* the worst first */
     char machine[64];
 } g_log;
+
+static u64 g_game_ticks;  /* of this frame's, spent running the game */
 
 static void LogFrame(u64 ticks) {
     const double ms = (double)ticks * 1000 / SYSCLOCK_ARM11;
     g_log.frames++;
     g_log.total += ms;
     g_log.late += ms > 16.7;
-    if (ms > g_log.worst) {
-        g_log.worst = ms;
-        g_log.worst_part = RtPart();
-        g_log.worst_clock = RtClockFrames() / 60;
-    }
+    int at = SLOWEST;
+    while (at > 0 && ms > g_log.slowest[at - 1].ms)
+        at--;
+    if (at == SLOWEST)
+        return;
+    memmove(&g_log.slowest[at + 1], &g_log.slowest[at], sizeof(SlowFrame) * (size_t)(SLOWEST - 1 - at));
+    g_log.slowest[at] = (SlowFrame){ms, (double)g_game_ticks * 1000 / SYSCLOCK_ARM11, RtPart(), RtClockFrames() / 60};
 }
 
 static void LogMachine(void) {
@@ -95,10 +106,13 @@ static void LogWrite(void) {
     if (!f)
         return;
     fprintf(f, "Built %s\n%s%s\nSmallest linear memory left %lu KB\n%d pictures, %.2f ms on average, %d over 16.7 ms\n"
-               "Slowest %.1f ms, part %d at %02d:%02d\nGaps in the sound: %d\n",
+               "Gaps in the sound: %d\nSlowest:\n",
             __DATE__ " " __TIME__, g_steps, g_log.machine, (unsigned long)(linearSpaceFree() / 1024), g_log.frames,
-            g_log.total / g_log.frames, g_log.late, g_log.worst, g_log.worst_part + 1, g_log.worst_clock / 60 % 60,
-            g_log.worst_clock % 60, AudioStreamGaps());
+            g_log.total / g_log.frames, g_log.late, AudioStreamGaps());
+    for (int i = 0; i < SLOWEST && g_log.slowest[i].ms > 0; i++) {
+        const SlowFrame *s = &g_log.slowest[i];
+        fprintf(f, "  %.1f ms, %.1f of it the game, part %d at %02d:%02d\n", s->ms, s->game, s->part + 1, s->clock / 60 % 60, s->clock % 60);
+    }
     fclose(f);
 }
 
@@ -113,26 +127,47 @@ static VideoSize PictureSize(void) { return (VideoSize)g_ui.settings.size; }
 /* Beside the picture there's room for buttons, unless it's as tall as the screen. */
 static bool HaveStrips(void) { return g_ui.settings.picture_on_top || PictureSize() == VIDEO_EXACT; }
 
+/* What's on the top screen, to leave it alone while that's the same. */
+static void DrawTopScreen(bool picture, bool toast) {
+    enum { NEVER = -4, PICTURE = -3, PICTURE_TOAST = -2 };  /* or the part it names, or -1 */
+    static int shown = NEVER;
+    const int now = !picture ? (g_playing ? RtPart() : -1) : toast ? PICTURE_TOAST : PICTURE;
+    Canvas *top = VideoCanvas(VIDEO_TOP);
+    if (now == shown && !g_title_new)
+        return;
+    shown = now;
+    g_title_new = false;
+    if (picture)
+        CanvasFill(top, 0, 0, top->width, top->height, 0);
+    else
+        UiDrawTopScreen(top, g_title, now);
+    if (toast && picture)
+        UiDrawToast(top, UI_HOLDING);
+    VideoCanvasChanged(VIDEO_TOP);
+}
+
 static void DrawScreens(void) {
-    Canvas *top = VideoCanvas(VIDEO_TOP), *touch = VideoCanvas(VIDEO_BOTTOM);
+    enum { SOLID = 112, SOLID_PRESSED = 200 };
+    Canvas *touch = VideoCanvas(VIDEO_BOTTOM);
     const VideoScreen picture = PictureScreen();
+    const bool toast = g_toast && !g_menu;
+    VideoSeeThrough(VIDEO_BOTTOM, g_menu || HaveStrips() ? (VideoRect){0, 0, 0, 0}
+                    : (VideoRect){UI_BACK_X, UI_BACK_Y, UI_BACK_WIDTH, UI_BACK_HEIGHT},
+                    g_pressed == UI_BUTTON_B ? SOLID_PRESSED : SOLID);
     if (g_menu)
         UiDrawMenu(touch);
     else
         UiDrawTouchScreen(touch, picture == VIDEO_BOTTOM, HaveStrips(), g_waiting, g_pressed);
-    if (picture == VIDEO_TOP)
-        CanvasFill(top, 0, 0, top->width, top->height, 0);
-    else
-        UiDrawTopScreen(top, g_title, g_playing ? RtPart() : -1);
-    if (g_toast && !g_menu && picture != VIDEO_NEITHER)
-        UiDrawToast(VideoCanvas(picture), UI_HOLDING);
-    VideoCanvasChanged(VIDEO_TOP);
+    if (toast && picture == VIDEO_BOTTOM)
+        UiDrawToast(touch, UI_HOLDING);
     VideoCanvasChanged(VIDEO_BOTTOM);
+    DrawTopScreen(picture == VIDEO_TOP, toast);
 }
 
 /* Before something that takes a moment. */
 static void ShowLoading(void) {
     g_loaded = true;
+    VideoSeeThrough(VIDEO_BOTTOM, (VideoRect){0, 0, 0, 0}, 0);
     UiDrawNotice(VideoCanvas(VIDEO_BOTTOM), UI_LOADING);
     VideoCanvasChanged(VIDEO_BOTTOM);
     VideoShow(PictureScreen(), PictureSize(), false);
@@ -144,10 +179,17 @@ static void UseLanguage(void) {
     RtGameSetLanguage(key);
     TextSetLanguage(key);
     TextLoadFonts();
+    const int width = VideoCanvas(VIDEO_TOP)->width, height = VideoCanvas(VIDEO_TOP)->height;
+    uint8 *bgra = (uint8 *)malloc((size_t)(width * height) * 4);
     if (!g_title)
-        g_title = (uint8 *)malloc(256 * 224 * 4);
-    if (g_title)
-        TitleDrawScreen(g_title);
+        g_title = (uint16 *)malloc((size_t)(width * height) * sizeof(uint16));
+    if (g_title && bgra) {
+        TitleDrawScreen(bgra, width, height);
+        for (int i = 0; i < width * height; i++)
+            g_title[i] = CANVAS_RGB(bgra[i * 4 + 2], bgra[i * 4 + 1], bgra[i * 4]);
+    }
+    free(bgra);
+    g_title_new = true;
 }
 
 /* ---- starting and stopping --------------------------------------------------------------- */
@@ -251,22 +293,43 @@ static void OnApt(APT_HookType hook, void *unused) {
     }
 }
 
+/* ---- the stylus ----------------------------------------------------------------------------- */
+
+/* One touch from when it lands until it's lifted. The screen can lose it for a moment under a light
+ * touch, and that isn't two. */
+static struct {
+    bool down, landed;  /* landed: just now */
+    int x, y;
+} g_stylus;
+
+static void ReadStylus(void) {
+    enum { LIFTED = 2 };  /* refreshes without it */
+    static int without = LIFTED;
+    const bool touching = hidKeysHeld() & KEY_TOUCH;
+    g_stylus.landed = touching && without >= LIFTED;
+    if (touching) {
+        touchPosition at;
+        hidTouchRead(&at);
+        g_stylus.x = at.px;
+        g_stylus.y = at.py;
+        without = 0;
+    } else if (without < LIFTED) {
+        without++;
+    }
+    g_stylus.down = without < LIFTED;
+}
+
 /* ---- in a menu ------------------------------------------------------------------------------ */
 
 static bool g_quit;
 
 static void MenuFrame(void) {
-    static bool touched;
     const u32 down = hidKeysDown(), repeat = hidKeysDownRepeat();
-    touchPosition touch;
-    hidTouchRead(&touch);
-    const bool touching = hidKeysHeld() & KEY_TOUCH;
     const UiInput input = {
         .up = repeat & KEY_UP, .down = repeat & KEY_DOWN, .left = down & KEY_LEFT, .right = down & KEY_RIGHT,
         .ok = down & (KEY_A | KEY_START), .back = down & (KEY_B | KEY_X | KEY_Y),
-        .tapped = touching && !touched, .x = touch.px, .y = touch.py,
+        .tapped = g_stylus.landed, .x = g_stylus.x, .y = g_stylus.y,
     };
-    touched = touching;
     int number = 0;
     if (!input.up && !input.down && !input.left && !input.right && !input.ok && !input.back && !input.tapped)
         return;
@@ -315,8 +378,10 @@ static int FramesDue(void) {
 
 /* What's held from before the game had the buttons, such as the A that closed a menu: not its. */
 static u32 g_not_its;
-static bool g_touch_not_its = true;
 
+/* With the picture on the top screen the stylus is at work down here, pointing, and the hand that
+ * holds the console presses: L and R are A there. With it on the touch screen they're the game's own,
+ * which put the hand in the middle and on the icons. */
 static u16 ReadPad(void) {
     static const struct {
         u32 key;
@@ -328,34 +393,38 @@ static u16 ReadPad(void) {
     };
     g_not_its &= hidKeysHeld();
     const u32 held = hidKeysHeld() & ~g_not_its;  /* (the directions are the Circle Pad's too) */
-    u16 pad = 0;
+    const bool pointing = g_ui.settings.picture_on_top;
+    u16 pad = pointing && held & (KEY_L | KEY_R) ? 0x0080 : 0;
     for (size_t i = 0; i < sizeof(kButtons) / sizeof(kButtons[0]); i++) {
-        if (held & kButtons[i].key)
+        if (held & kButtons[i].key && !(pointing && kButtons[i].key & (KEY_L | KEY_R)))
             pad |= kButtons[i].button;
     }
     return pad;
 }
 
-/* The stylus, on the picture or on a button beside it: whichever it went down on keeps it. */
+/* The stylus, on the picture or on a button beside it: whichever it landed on keeps it, until it's
+ * lifted. A button is one press, however long it's touched. */
 static void ReadTouch(u16 *pad) {
-    static bool on_picture;
+    enum { PRESS_FRAMES = 4 };
+    static bool ours, on_picture;
     static UiButton button;
-    static bool touched;
-    const bool touching = hidKeysHeld() & KEY_TOUCH;
-    touchPosition at;
-    hidTouchRead(&at);
-    if (!touching)
-        g_touch_not_its = false;
-    const bool ours = touching && !g_touch_not_its;
-    const VideoRect r = VideoPictureRect(VIDEO_BOTTOM, g_ui.settings.picture_on_top ? VIDEO_EXACT : PictureSize());
-    if (ours && !touched) {
-        button = HaveStrips() ? UiButtonAt(at.px, at.py) : UI_NO_BUTTON;
+    static int press_left;
+    if (g_stylus.landed) {
+        ours = true;
+        button = UiButtonAt(g_stylus.x, g_stylus.y, HaveStrips());
         on_picture = button == UI_NO_BUTTON;
+        press_left = button == UI_BUTTON_B || button == UI_BUTTON_START ? PRESS_FRAMES : 0;
     }
-    touched = ours;
-    TouchSet(ours && on_picture, (at.px - r.left) * 256 / r.width, (at.py - r.top) * 224 / r.height);
+    if (!g_stylus.down)
+        ours = false;  /* (one that landed in a menu never was) */
+    const bool on_top = g_ui.settings.picture_on_top;
+    const VideoRect r = VideoPictureRect(VIDEO_BOTTOM, on_top ? VIDEO_EXACT : PictureSize());
+    TouchSet(ours && on_picture, (g_stylus.x - r.left) * 256 / r.width, (g_stylus.y - r.top) * 224 / r.height, !on_top);
+    if (press_left > 0) {
+        press_left--;
+        *pad |= button == UI_BUTTON_B ? 0x8000 : 0x1000;
+    }
     const UiButton now = ours ? button : UI_NO_BUTTON;
-    *pad |= now == UI_BUTTON_B ? 0x8000 : now == UI_BUTTON_START ? 0x1000 : 0;
     if (now == g_pressed)
         return;
     g_pressed = now;
@@ -390,8 +459,10 @@ static void GameFrame(void) {
         return;
     }
     const int frames = FramesDue();
+    g_game_ticks = svcGetSystemTick();
     for (int i = 0; i < frames; i++)
         RtRunFrame(pad);
+    g_game_ticks = svcGetSystemTick() - g_game_ticks;
     if (RtPartEnded()) {
         PartEnded();
         return;
@@ -466,12 +537,12 @@ int main(void) {
     while (!g_quit && aptMainLoop()) {
         C3D_FrameSync();
         hidScanInput();
+        ReadStylus();
         const u64 start = svcGetSystemTick();
         const bool was_menu = g_menu, was_playing = g_playing;
         if (g_menu) {
             MenuFrame();
             g_not_its = hidKeysHeld();
-            g_touch_not_its = true;
         } else {
             GameFrame();
         }

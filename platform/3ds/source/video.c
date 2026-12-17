@@ -15,7 +15,9 @@ enum {
     TOP_WIDTH = 400,
     BOTTOM_WIDTH = 320,
     TARGET_SIZE = 256,
-    SCREEN_RECTS = 4,  /* after the picture's own: the picture and the canvas, for each screen */
+    CANVAS_RECTS = 5,  /* a see-through part, and the four sides round it */
+    EACH_SCREEN = 1 + CANVAS_RECTS,  /* the picture, and the canvas */
+    SCREEN_RECTS = 2 * EACH_SCREEN,  /* after the picture's own */
     CANVAS_STRIDE = 512, CANVAS_ROWS = 256,
     STENCIL_SPRITE = 1,
     NO_DEPTH = -1,
@@ -41,6 +43,10 @@ static bool g_on_cpu;
 static Canvas g_canvases[2];
 static C3D_Tex g_canvas_textures[2];
 static bool g_canvas_changed[2];
+static struct {
+    VideoRect area;
+    int solid;
+} g_see_through[2];
 static struct {
     VideoScreen picture;
     VideoSize size;
@@ -195,15 +201,15 @@ VideoRect VideoPictureRect(VideoScreen screen, VideoSize size) {
     return r;
 }
 
-/* from: the part of the texture that's shown, from its top left, in 256ths of its size. */
-static void DrawTexture(int rect, C3D_Tex *texture, VideoRect at, int from_width, int from_height) {
+/* from: the part of the texture that's shown, in 256ths of its size. */
+static void DrawTexture(int rect, C3D_Tex *texture, VideoRect at, VideoRect from, int solid) {
     PicVertex *to = g_pic.vertices + (PIC_MAX_RECTS + rect) * 4;
     for (int corner = 0; corner < 4; corner++) {
         int right = corner & 1, down = corner >> 1;
         to[corner] = (PicVertex){
             .x = (int16)(at.left + right * at.width), .y = (int16)(at.top + down * at.height),
-            .u0 = (int16)(right * from_width), .v0 = (int16)(down * from_height),
-            .r = 255, .g = 255, .b = 255, .a = 255,
+            .u0 = (int16)(from.left + right * from.width), .v0 = (int16)(from.top + down * from.height),
+            .r = 255, .g = 255, .b = 255, .a = (uint8)solid,
         };
     }
     GSPGPU_FlushDataCache(to, 4 * sizeof(PicVertex));
@@ -211,8 +217,19 @@ static void DrawTexture(int rect, C3D_Tex *texture, VideoRect at, int from_width
     DrawRects(PIC_MAX_RECTS + rect, 1);
 }
 
+/* (the shader takes a texture to be 256 across, and a canvas's is twice that: so its places are even) */
+static void DrawCanvas(int rect, VideoScreen screen, int left, int top, int right, int bottom, int solid) {
+    if (left >= right || top >= bottom)
+        return;
+    const VideoRect at = {left, top, right - left, bottom - top};
+    DrawTexture(rect, &g_canvas_textures[screen], at,
+                (VideoRect){left * 256 / CANVAS_STRIDE, top, at.width * 256 / CANVAS_STRIDE, at.height}, solid);
+}
+
 static void DrawScreen(VideoScreen screen, C3D_Tex *picture, VideoSize size) {
     const Canvas *canvas = &g_canvases[screen];
+    const int rects = screen * EACH_SCREEN;
+    const VideoRect *s = &g_see_through[screen].area;
     C3D_RenderTargetClear(g_screens[screen], C3D_CLEAR_COLOR, 0x000000FF, 0);
     C3D_FrameDrawOn(g_screens[screen]);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_projection, &g_to_screen[screen]);
@@ -225,16 +242,33 @@ static void DrawScreen(VideoScreen screen, C3D_Tex *picture, VideoSize size) {
         C3D_TexSetFilter(picture, filter, filter);
         C3D_TexSetWrap(picture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
         C3D_AlphaTest(false, GPU_ALWAYS, 0);
-        DrawTexture(screen * 2, picture, VideoPictureRect(screen, size), PIC_WIDTH, PIC_HEIGHT);
+        DrawTexture(rects, picture, VideoPictureRect(screen, size), (VideoRect){0, 0, PIC_WIDTH, PIC_HEIGHT}, 255);
     }
     C3D_AlphaTest(true, GPU_GREATER, 0);
-    /* (the shader takes a texture to be 256 across, and this one is twice that) */
-    DrawTexture(screen * 2 + 1, &g_canvas_textures[screen], (VideoRect){0, 0, canvas->width, canvas->height},
-                canvas->width * 256 / CANVAS_STRIDE, canvas->height);
+    if (!s->width) {
+        DrawCanvas(rects + 1, screen, 0, 0, canvas->width, canvas->height, 255);
+        return;
+    }
+    const int right = s->left + s->width, bottom = s->top + s->height;
+    DrawCanvas(rects + 1, screen, 0, 0, canvas->width, s->top, 255);
+    DrawCanvas(rects + 2, screen, 0, s->top, s->left, bottom, 255);
+    DrawCanvas(rects + 3, screen, right, s->top, canvas->width, bottom, 255);
+    DrawCanvas(rects + 4, screen, 0, bottom, canvas->width, canvas->height, 255);
+    /* The texture's alpha and the vertex's together, and what's there already for the rest. */
+    C3D_TexEnv *env = C3D_GetTexEnv(0);
+    C3D_TexEnvSrc(env, C3D_Alpha, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+    C3D_TexEnvFunc(env, C3D_Alpha, GPU_MODULATE);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ZERO);
+    DrawCanvas(rects + 5, screen, s->left, s->top, right, bottom, g_see_through[screen].solid);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
 }
 
 Canvas *VideoCanvas(VideoScreen screen) { return &g_canvases[screen]; }
 void VideoCanvasChanged(VideoScreen screen) { g_canvas_changed[screen] = true; }
+void VideoSeeThrough(VideoScreen screen, VideoRect area, int solid) {
+    g_see_through[screen].area = area;
+    g_see_through[screen].solid = solid;
+}
 bool VideoPictureOnCpu(void) { return g_on_cpu; }
 
 static void Upload(u32 *from, int width, int height, u32 *to, GX_TRANSFER_FORMAT format, size_t bytes) {

@@ -1,5 +1,7 @@
 #include "canvas.h"
 
+#include <string.h>
+
 #include "font.h"
 
 void CanvasFill(Canvas *c, int x, int y, int width, int height, uint16 colour) {
@@ -110,11 +112,7 @@ void CanvasLanguageName(Canvas *c, int right, int y, UiLanguage language, uint16
     CanvasText(&own, right - CanvasTextWidth(&own, name), y, name, colour);
 }
 
-void CanvasPicture(Canvas *c, int x, int y, const uint8 *bgra) {
-    for (int j = 0; j < 224; j++) {
-        for (int i = 0; i < 256; i++, bgra += 4) {
-            if (x + i >= 0 && x + i < c->width && y + j >= 0 && y + j < c->height)
-                c->pixels[(y + j) * c->stride + x + i] = CANVAS_RGB(bgra[2], bgra[1], bgra[0]);
-        }
-    }
+void CanvasPicture(Canvas *c, const uint16 *pixels) {
+    for (int y = 0; y < c->height; y++)
+        memcpy(c->pixels + y * c->stride, pixels + y * c->width, (size_t)c->width * sizeof(uint16));
 }

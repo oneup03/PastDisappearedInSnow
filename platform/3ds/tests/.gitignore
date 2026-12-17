@@ -4,3 +4,4 @@ cpu_fuzz_asan
 cpu_fuzz_lazy
 cpu_fuzz_lazy_asan
 run
+check_touch

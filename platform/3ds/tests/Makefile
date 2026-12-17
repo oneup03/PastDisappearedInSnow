@@ -92,6 +92,10 @@ $(OUT)/run/%.o: %.c
 	$(CC) $(RUN_FLAGS) -c $< -o $@
 run: $(RUN_OBJS)
 	$(CC) $^ -Wl,--gc-sections -lm -o $@
+# (it has runtime/touch.c in it)
+check_touch: $(OUT)/run/check_touch.o $(filter-out %/run.o %/touch.o,$(RUN_OBJS))
+	$(CC) $^ -Wl,--gc-sections -lm -o $@
+$(OUT)/run/check_touch.o: ../runtime/touch.c
 -include $(wildcard $(OUT)/run/*.d)
 
 # The sanitizer builds are slower, so they run fewer tests.

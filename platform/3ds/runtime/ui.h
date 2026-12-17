@@ -62,17 +62,23 @@ void UiDrawMenu(Canvas *touch);
 
 /* ---- round the picture */
 
-enum { UI_STRIP = 32 };  /* beside the picture on the touch screen, each side */
+enum {
+    UI_STRIP = 32,  /* beside the picture on the touch screen, each side */
+    /* Where the picture leaves no room for those: a button to go back, to be shown see-through. It's a
+     * tab at the right of the game's text box, past where the text goes: the corner above has the
+     * icons in it. It answers a little way round as well. */
+    UI_BACK_WIDTH = 20, UI_BACK_HEIGHT = 64, UI_BACK_X = 320 - UI_BACK_WIDTH, UI_BACK_Y = 170, UI_BACK_ROUND = 4,
+};
 typedef enum UiButton { UI_NO_BUTTON, UI_BUTTON_MENU, UI_BUTTON_B, UI_BUTTON_SCREEN, UI_BUTTON_START } UiButton;
-UiButton UiButtonAt(int x, int y);
+UiButton UiButtonAt(int x, int y, bool strips);
 
 /* The touch screen in the game. picture: it's there, and the canvas goes over it; otherwise this is
- * a pad to touch in its place. strips: whether there's room for them. waiting: time is. pressed: a
+ * a pad to touch in its place. strips: whether there's room for buttons at the sides. waiting: time is. pressed: a
  * button that's down. */
 void UiDrawTouchScreen(Canvas *touch, bool picture, bool strips, bool waiting, UiButton pressed);
 
-/* The top screen when the picture isn't there. title: from TitleDrawScreen. part: or -1. */
-void UiDrawTopScreen(Canvas *top, const uint8 *title, int part);
+/* The top screen when the picture isn't there. title: as big as it is, or NULL. part: or -1. */
+void UiDrawTopScreen(Canvas *top, const uint16 *title, int part);
 
 /* A line in the middle of a screen, such as UI_LOADING. */
 void UiDrawNotice(Canvas *screen, UiString text);

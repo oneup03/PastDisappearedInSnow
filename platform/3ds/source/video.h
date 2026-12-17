@@ -19,6 +19,10 @@ void VideoExit(void);
 Canvas *VideoCanvas(VideoScreen screen);
 void VideoCanvasChanged(VideoScreen screen);
 
+/* A part of a screen's canvas that the picture shows through, and how solid it is, out of 255.
+ * An area with no width is none. */
+void VideoSeeThrough(VideoScreen screen, VideoRect area, int solid);
+
 /* Draws the last frame the runtime ran on `picture`, and the canvases. new_picture: it has run one
  * since the last time. Waits for the GPU to finish the one before. */
 void VideoShow(VideoScreen picture, VideoSize size, bool new_picture);

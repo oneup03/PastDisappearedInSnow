@@ -5,9 +5,10 @@
  * its place. The other is a list of choices, where a move of 3 or more is one step: choice 0 and 1
  * down the left, 2 and 3 down the right.
  *
- * So a tap moves the hand under the stylus, and presses A once it has got there. On a choice it
- * takes the steps to that one first. When neither is on the screen there's only text to move along,
- * and it's just A. It stays pressed while the stylus is down. The D-pad takes the hand back. */
+ * So the stylus moves the hand along under it, and picks out the choice it's on. Where a tap is to
+ * press A as well, that goes in once, when the hand or the choice has got there, however long the
+ * stylus then stays: the next press is the next tap's. When neither is on the screen there's only
+ * text to move along, and a tap is just A. The D-pad takes the hand back. */
 #include "touch.h"
 
 #include "bsx_wram.h"
@@ -26,7 +27,7 @@ enum {
     CHOICE_TOP = 171, CHOICE_MIDDLE = 189, CHOICE_BOTTOM = 212, CHOICE_COLUMN = 126,
     STEP = 4,
     SETTLE_FRAMES = 2,   /* for the hand to get there, and for whatever's on screen to have asked */
-    LEAST_PRESS = 3,     /* frames that a tap holds A for, however short */
+    PRESS_FRAMES = 3,    /* that a tap holds A for */
     GIVE_UP_FRAMES = 30,
 };
 
@@ -34,17 +35,18 @@ enum {
 static const uint16 kHandX[PART_COUNT] = {0x7862, 0x7722, 0x78D5};
 static const uint16 kHandY[PART_COUNT] = {0x7889, 0x7749, 0x78FC};
 
-static bool g_down, g_was_down;
+static bool g_down, g_was_down, g_presses;
 static int g_x, g_y;
 static bool g_in_control;        /* the hand follows the stylus, until the D-pad is used */
-static bool g_waiting;           /* a tap whose A hasn't gone in yet */
+static bool g_waiting;           /* a tap that isn't where it's going, or whose A hasn't gone in yet */
 static int g_tap_x, g_tap_y, g_age;
 static int g_press_left;
 static bool g_held;
-static int g_hand_asked, g_choice_asked;  /* frames since each last asked */
+static int g_choice_asked;       /* frames since the choices last asked */
 
-void TouchSet(bool down, int x, int y) {
+void TouchSet(bool down, int x, int y, bool presses) {
     g_down = down;
+    g_presses = presses;
     if (down) {
         g_x = x;
         g_y = y;
@@ -67,28 +69,31 @@ static void WramOr16(uint8 *ram, uint32 addr, int bits) {
 void MouseOnFrame(uint8 *ram) {
     if (g_down && !g_was_down) {
         g_waiting = g_in_control = true;
+        g_age = 0;
+    }
+    if (g_down && (!g_was_down || !g_presses)) {  /* pointing, it's wherever it has been moved to */
         g_tap_x = g_x;
         g_tap_y = g_y;
-        g_age = 0;
     }
     g_was_down = g_down;
     if (WramRead16(ram, WRAM_PAD_HELD) & PAD_DIRECTIONS)
-        g_in_control = false;
-    if (g_waiting && ++g_age > SETTLE_FRAMES) {
+        g_in_control = g_waiting = false;
+    if (g_waiting && !g_presses) {
+        g_waiting = g_down || ++g_age < GIVE_UP_FRAMES;
+    } else if (g_waiting && ++g_age > SETTLE_FRAMES) {
         const int choice = TappedChoice(ram);
         if (g_choice_asked <= SETTLE_FRAMES) {
             /* Off the choices, or they won't move: nothing to press. */
             g_waiting = choice >= 0 && g_age < GIVE_UP_FRAMES;
-            g_press_left = choice >= 0 && WramRead16(ram, WRAM_CHOICE) == choice ? LEAST_PRESS : 0;
+            g_press_left = choice >= 0 && WramRead16(ram, WRAM_CHOICE) == choice ? PRESS_FRAMES : 0;
         } else {
-            g_press_left = LEAST_PRESS;
+            g_press_left = PRESS_FRAMES;
         }
         if (g_press_left)
             g_waiting = false;
     }
-    g_hand_asked++;
     g_choice_asked++;
-    const bool hold = g_press_left > 0 || (g_held && g_down);
+    const bool hold = g_press_left > 0;
     g_press_left -= g_press_left > 0;
     if (hold)
         WramOr16(ram, WRAM_PAD_HELD, PAD_A);
@@ -118,7 +123,6 @@ static bool HandAsks(const CpuState *cpu, const uint16 *sites) {
 
 static int HandMotion(const CpuState *cpu, int place, int field) {
     uint16 object = WramRead16(cpu->ram, (uint16)(cpu->D + OBJECT_POINTER_REG));
-    g_hand_asked = 0;
     return g_in_control ? place - (int16)WramRead16(cpu->ram, (uint16)(object + field)) : 0;
 }
 

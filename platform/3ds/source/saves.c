@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 
 #include "rt.h"
+#include "video.h"
 
 /* A place is this, then the runtime's state. */
 typedef struct PlaceHeader {
@@ -211,7 +212,7 @@ static UiLanguage ConsoleLanguage(void) {
 static void SettingsLoad(void) {
     UiSettings *s = &g_ui.settings;
     char path[256], line[128], key[32], value[32];
-    *s = (UiSettings){.language = ConsoleLanguage()};
+    *s = (UiSettings){.language = ConsoleLanguage(), .size = VIDEO_FIT};
     snprintf(path, sizeof(path), "%s/settings.txt", g_dir);
     FILE *f = OpenSaved(path);
     while (f && fgets(line, sizeof(line), f)) {
