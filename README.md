@@ -150,8 +150,11 @@ stylus or buttons, with saves and all three languages. It needs the PC version t
 BsTanteiClubSNESRecomp --export-3ds my-3ds-files    # then copy my-3ds-files/3ds to the SD card
 ```
 
-That folder is your own game and recordings, so don't share it. The program itself is in
-[platform/3ds](platform/3ds), with how to play in its [README](platform/3ds/tools/README.txt):
+That folder is your own game and recordings, so don't share it. The program itself is in the
+[rolling release](https://github.com/oneup03/PastDisappearedInSnow/releases/tag/rolling): unzip
+`BSTanteiClub-rolling-3ds.zip` at the root of the SD card too, and start PastVanishedSnow from the
+Homebrew Launcher, or install `PastVanishedSnow.cia` as well to start it from the HOME Menu. How to
+play is in its [README](platform/3ds/tools/README.txt). To build it yourself:
 
 ```sh
 export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM

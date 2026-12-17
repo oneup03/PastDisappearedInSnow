@@ -1,9 +1,11 @@
-# Builds the Linux and Windows setup packs on every push to main and publishes them as the
-# "rolling" prerelease, replacing the last one.
+# Builds the Linux and Windows setup packs and the Nintendo 3DS version on every push to main
+# and publishes them as the "rolling" prerelease, replacing the last one.
 #
 # These are not the game. The game's code is recompiled from ROMs, which are never here: a
 # pack holds a setup program, the recompiler and this source, and builds the game on the
 # player's machine from their own packs. The packager refuses to zip anything ROM-derived.
+# The 3DS program is whole, but it reads the player's own game from the SD card, as the PC
+# version exports it, and holds none of it.
 
 name: Rolling release
 
@@ -101,8 +103,71 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  build-3ds:
+    name: nintendo-3ds
+    needs: test
+    runs-on: ubuntu-24.04
+    # devkitPro's own image: devkitARM, libctru, citro3d and the 3DS tools.
+    container: devkitpro/devkitarm:20260610
+    defaults:
+      run:
+        shell: bash  # a container's steps run under sh otherwise, which has no pipefail
+    env:
+      # Not in the image, whose glibc is too old for their own binaries: built from source.
+      MAKEROM_URL: https://github.com/3DSGuy/Project_CTR/archive/refs/tags/makerom-v0.19.0.tar.gz
+      MAKEROM_SHA256: 446bd23919b7e9fa10540a784202d388a0b93ef4d7165f3990481edd2aa2f946
+      BANNERTOOL_URL: https://github.com/carstene1ns/3ds-bannertool/archive/refs/tags/1.2.3.tar.gz
+      BANNERTOOL_SHA256: f3d0a83e9691bf425c0ff8a55d633df420c35b70e0309a11a877ad234b238a31
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the submodules it uses
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory '*'  # the checkout belongs to another user
+          git submodule update --init --depth 1 minimp3 qoa platform/3ds/opendsp
+
+      - name: Build the CIA tools
+        run: |
+          set -euo pipefail
+          tools="$(mktemp -d)"
+          cd "$tools"
+          curl -fsSL --retry 3 -o makerom.tar.gz "$MAKEROM_URL"
+          curl -fsSL --retry 3 -o bannertool.tar.gz "$BANNERTOOL_URL"
+          printf '%s  %s\n' "$MAKEROM_SHA256" makerom.tar.gz "$BANNERTOOL_SHA256" bannertool.tar.gz | sha256sum -c
+          mkdir makerom bannertool
+          tar -xzf makerom.tar.gz --strip-components=1 -C makerom
+          tar -xzf bannertool.tar.gz --strip-components=1 -C bannertool
+          make -C makerom/makerom -j"$(nproc)" deps > /dev/null
+          make -C makerom/makerom -j"$(nproc)" > /dev/null
+          cmake -S bannertool -B bannertool/build -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null
+          cmake --build bannertool/build > /dev/null
+          install -m 755 makerom/makerom/bin/makerom bannertool/build/bannertool /usr/local/bin/
+
+      - name: Build the 3DSX, the CIA and the SD card zip
+        run: make -C platform/3ds -j"$(nproc)" all cia dist
+
+      # `make dist` refuses to zip any game data as well.
+      - name: Collect
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp platform/3ds/build/PastVanishedSnow.3dsx platform/3ds/build/PastVanishedSnow.cia dist/
+          cp platform/3ds/build/PastVanishedSnow-3ds.zip dist/"${ZIP_PREFIX}-rolling-3ds.zip"
+          test "$(head -c 4 dist/PastVanishedSnow.3dsx)" = 3DSX
+          unzip -l dist/"${ZIP_PREFIX}-rolling-3ds.zip"
+          ls -la dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nintendo-3ds
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
   release:
-    needs: build
+    needs: [build, build-3ds]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -112,11 +177,13 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Check both packs are here
+      - name: Check everything is here
         run: |
           set -euo pipefail
-          test "$(ls dist/"${ZIP_PREFIX}"-rolling-*.zip | wc -l)" -eq 2
-          ( cd dist && sha256sum "${ZIP_PREFIX}"-rolling-*.zip > SHA256SUMS )
+          cd dist
+          files=("${ZIP_PREFIX}"-rolling-{linux-x64,windows-x64,3ds}.zip PastVanishedSnow.{3dsx,cia})
+          ls -la "${files[@]}"
+          sha256sum "${files[@]}" > SHA256SUMS
 
       - name: Replace the rolling release
         env:
@@ -127,10 +194,16 @@ jobs:
           cat > notes.md <<NOTES
           The latest build of \`main\` (${GITHUB_SHA::7}), replaced on every push. Expect rough edges.
 
-          **These packs don't contain the game.** Each holds a setup program, the recompiler and the
-          source. On first run it builds the game on your computer from your own copies of the three
+          **Nothing here contains the game.** The Linux and Windows packs each hold a setup program, the
+          recompiler and the source. On first run it builds the game on your computer from your own copies of the three
           episode packs; see the [README](https://github.com/${GITHUB_REPOSITORY}#playing) for what you need.
           No ROM data is included or downloaded. The build tools are downloaded on first run.
+
+          **Nintendo 3DS:** set up the PC version first, as it gets your own files ready for the console
+          (\`--export-3ds\`, see the [README](https://github.com/${GITHUB_REPOSITORY}#nintendo-3ds)). Then unzip
+          \`${ZIP_PREFIX}-rolling-3ds.zip\` at the root of the SD card. It has the Homebrew Launcher version in
+          it. To start from the HOME Menu instead, install \`PastVanishedSnow.cia\` as well.
+          \`PastVanishedSnow.3dsx\` is the same program as in the zip, on its own.
           NOTES
           sed -i 's/^ *//' notes.md
           gh release delete rolling --cleanup-tag --yes || true
