@@ -1,14 +1,22 @@
-/* The 3DS version. So far: pick a part, and play it with its sound, with the picture on either
- * screen. No touch, saves or menus yet. The game is the player's own, read from the SD card. */
+/* BS Tantei Club: Yuki ni Kieta Kako on the 3DS. The game is the player's own, as the PC version
+ * exports it, read from the SD card: the program holds none of it. */
 #include <3ds.h>
 #include <citro3d.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
+#include "audio_stream.h"
+#include "pacing.h"
 #include "rt.h"
 #include "rt_game.h"
+#include "saves.h"
 #include "sound.h"
+#include "text.h"
+#include "title.h"
+#include "touch.h"
+#include "ui.h"
 #include "video.h"
 
 #define DATA_DIR "sdmc:/3ds/PastVanishedSnow"
@@ -16,23 +24,282 @@
 /* The main thread's stack for a .3dsx; the CIA's is StackSize in its RSF. */
 u32 __stacksize__ = 512 * 1024;
 
-enum { PARTS = 3 };
-static const char *const kParts[PARTS] = {"zen", "chu", "kou"};
-static const char *const kPartNames[PARTS] = {"Zenpen", "Chuuhen", "Kouhen"};
+enum {
+    AUTOSAVE_FRAMES = 60 * 120,  /* so that a flat battery costs two minutes at most */
+    TOAST_FRAMES = 60 * 5,
+    CIRCLE_DEAD = 45,            /* of about 155 */
+};
 
-static VideoScreen g_picture_on = VIDEO_TOP;
-static PrintConsole g_console;
+static const char *const kParts[UI_PARTS] = {"zen", "chu", "kou"};
 
-static double Seconds(u64 ticks) { return (double)ticks / SYSCLOCK_ARM11; }
+static bool g_playing;   /* a part is loaded and going; otherwise it's the title */
+static bool g_menu;      /* a menu is open over it */
+static uint8 *g_title;   /* the title as a picture, in the language */
+static int g_toast;      /* frames left of the notice that time is waiting */
+static bool g_waiting;
+static bool g_loaded;    /* something has been, since the last frame: not one to time */
+static UiButton g_pressed;
 
-/* The picture on one screen and text on the other. */
-static void SetScreens(void) {
-    gfxScreen_t picture = g_picture_on == VIDEO_TOP ? GFX_TOP : GFX_BOTTOM;
-    gfxScreen_t text = g_picture_on == VIDEO_TOP ? GFX_BOTTOM : GFX_TOP;
-    gfxSetScreenFormat(picture, GSP_BGR8_OES);
-    gfxSetDoubleBuffering(picture, true);
-    consoleInit(text, &g_console);
+/* ---- log.txt -------------------------------------------------------------------------------- */
+
+/* How it has gone, written as the player leaves: for working out what a console made of it. */
+static struct {
+    int frames, late;        /* late: over a refresh's 16.7 ms */
+    double total, worst;     /* ms, the GPU's own work aside */
+    int worst_part, worst_clock;
+    char machine[64];
+} g_log;
+
+static void LogFrame(u64 ticks) {
+    const double ms = (double)ticks * 1000 / SYSCLOCK_ARM11;
+    g_log.frames++;
+    g_log.total += ms;
+    g_log.late += ms > 16.7;
+    if (ms > g_log.worst) {
+        g_log.worst = ms;
+        g_log.worst_part = RtPart();
+        g_log.worst_clock = RtClockFrames() / 60;
+    }
 }
+
+static void LogMachine(void) {
+    u8 model = 0;
+    bool is_new = false;
+    if (R_SUCCEEDED(cfguInit())) {
+        CFGU_GetSystemModel(&model);
+        cfguExit();
+    }
+    APT_CheckNew3DS(&is_new);
+    snprintf(g_log.machine, sizeof(g_log.machine), "model %d%s, memory for us %lu KB + %lu KB", model, is_new ? " (New)" : "",
+             (unsigned long)(envGetHeapSize() / 1024), (unsigned long)(envGetLinearHeapSize() / 1024));
+}
+
+static void LogWrite(void) {
+    FILE *f = g_log.frames ? fopen(DATA_DIR "/log.txt", "w") : NULL;
+    if (!f)
+        return;
+    fprintf(f, "Built %s\n%s\nSmallest linear memory left %lu KB\n%d pictures, %.2f ms on average, %d over 16.7 ms\n"
+               "Slowest %.1f ms, part %d at %02d:%02d\nGaps in the sound: %d\n",
+            __DATE__ " " __TIME__, g_log.machine, (unsigned long)(linearSpaceFree() / 1024), g_log.frames,
+            g_log.total / g_log.frames, g_log.late, g_log.worst, g_log.worst_part + 1, g_log.worst_clock / 60 % 60,
+            g_log.worst_clock % 60, AudioStreamGaps());
+    fclose(f);
+}
+
+/* ---- what's on the screens -------------------------------------------------------------- */
+
+static VideoScreen PictureScreen(void) {
+    return !g_playing ? VIDEO_NEITHER : g_ui.settings.picture_on_top ? VIDEO_TOP : VIDEO_BOTTOM;
+}
+
+static VideoSize PictureSize(void) { return (VideoSize)g_ui.settings.size; }
+
+/* Beside the picture there's room for buttons, unless it's as tall as the screen. */
+static bool HaveStrips(void) { return g_ui.settings.picture_on_top || PictureSize() == VIDEO_EXACT; }
+
+static void DrawScreens(void) {
+    Canvas *top = VideoCanvas(VIDEO_TOP), *touch = VideoCanvas(VIDEO_BOTTOM);
+    const VideoScreen picture = PictureScreen();
+    if (g_menu)
+        UiDrawMenu(touch);
+    else
+        UiDrawTouchScreen(touch, picture == VIDEO_BOTTOM, HaveStrips(), g_waiting, g_pressed);
+    if (picture == VIDEO_TOP)
+        CanvasFill(top, 0, 0, top->width, top->height, 0);
+    else
+        UiDrawTopScreen(top, g_title, g_playing ? RtPart() : -1);
+    if (g_toast && !g_menu && picture != VIDEO_NEITHER)
+        UiDrawToast(VideoCanvas(picture), UI_HOLDING);
+    VideoCanvasChanged(VIDEO_TOP);
+    VideoCanvasChanged(VIDEO_BOTTOM);
+}
+
+/* Before something that takes a moment. */
+static void ShowLoading(void) {
+    g_loaded = true;
+    UiDrawNotice(VideoCanvas(VIDEO_BOTTOM), UI_LOADING);
+    VideoCanvasChanged(VIDEO_BOTTOM);
+    VideoShow(PictureScreen(), PictureSize(), false);
+    C3D_FrameSync();
+}
+
+static void UseLanguage(void) {
+    const char *key = UiLanguageKey(g_ui.settings.language);
+    RtGameSetLanguage(key);
+    TextSetLanguage(key);
+    TextLoadFonts();
+    if (!g_title)
+        g_title = (uint8 *)malloc(256 * 224 * 4);
+    if (g_title)
+        TitleDrawScreen(g_title);
+}
+
+/* ---- starting and stopping --------------------------------------------------------------- */
+
+static u64 g_pace_start;
+static u32 g_pace_frames;
+
+static void Pause(bool paused) {
+    AudioStreamPause(paused);
+    SoundPause(paused);
+    g_pace_start = 0;  /* the time that went by doesn't count */
+}
+
+static void OpenTitle(UiString news) {
+    g_playing = false;
+    g_menu = true;
+    g_waiting = false;
+    g_toast = 0;
+    Pause(true);
+    UiOpenTitle();
+    if (news != UI_STRINGS)
+        UiSay(news);
+    DrawScreens();
+}
+
+static void CloseMenu(void) {
+    g_menu = false;
+    Pause(false);
+    DrawScreens();
+}
+
+/* A part from its start, or from a state. Back to the title if that can't be done. */
+static bool Begin(int part, const void *state, size_t size) {
+    const char *error = "";
+    ShowLoading();
+    Pause(true);
+    bool good = RtLoadPart(kParts[part], UiLanguageKey(g_ui.settings.language), &error) && (!state || RtLoadState(state, size));
+    if (!good) {
+        fprintf(stderr, "[main] %s: %s\n", kParts[part], error);
+        OpenTitle(UI_NOT_LOADED);
+        return false;
+    }
+    g_playing = true;
+    g_waiting = false;
+    g_toast = 0;
+    CloseMenu();
+    return true;
+}
+
+static void BeginPlace(int place) {
+    const void *state;
+    size_t size;
+    if (PlaceRead(place, &state, &size))
+        Begin(RtStatePart(state, size), state, size);
+    else
+        UiSay(UI_NOT_LOADED);
+}
+
+static void KeepPlace(void) {
+    if (!g_playing)
+        return;
+    PlaceSave(PLACE_RESUME);
+    ScoreSave();
+    LogWrite();
+}
+
+/* The game's text follows the language from where it is. */
+static void ChangeLanguage(void) {
+    void *state = g_playing ? malloc(RtStateSize()) : NULL;
+    ShowLoading();
+    UseLanguage();
+    if (g_playing && state) {
+        const char *error = "";
+        const int part = RtPart();
+        RtSaveState(state);
+        if (!RtLoadPart(kParts[part], UiLanguageKey(g_ui.settings.language), &error) || !RtLoadState(state, RtStateSize()))
+            OpenTitle(UI_NOT_LOADED);
+    }
+    free(state);
+}
+
+static void PartEnded(void) {
+    const int next = RtPart() + 1;
+    ScoreSave();
+    if (next < UI_PARTS && g_ui.parts[next]) {
+        Begin(next, NULL, 0);
+        return;
+    }
+    PlaceForget(PLACE_RESUME);
+    OpenTitle(UI_STRINGS);
+}
+
+/* The HOME Menu, the lid, or the power button: there may be no coming back. */
+static void OnApt(APT_HookType hook, void *unused) {
+    (void)unused;
+    if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP) {
+        AudioStreamPause(true);
+        KeepPlace();
+    } else if ((hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) && !g_menu) {
+        Pause(false);
+    }
+}
+
+/* ---- in a menu ------------------------------------------------------------------------------ */
+
+static bool g_quit;
+
+static void MenuFrame(void) {
+    static bool touched;
+    const u32 down = hidKeysDown(), repeat = hidKeysDownRepeat();
+    touchPosition touch;
+    hidTouchRead(&touch);
+    const bool touching = hidKeysHeld() & KEY_TOUCH;
+    const UiInput input = {
+        .up = repeat & KEY_UP, .down = repeat & KEY_DOWN, .left = down & KEY_LEFT, .right = down & KEY_RIGHT,
+        .ok = down & (KEY_A | KEY_START), .back = down & (KEY_B | KEY_X | KEY_Y),
+        .tapped = touching && !touched, .x = touch.px, .y = touch.py,
+    };
+    touched = touching;
+    int number = 0;
+    if (!input.up && !input.down && !input.left && !input.right && !input.ok && !input.back && !input.tapped)
+        return;
+    switch (UiStep(&input, &number)) {
+    case UI_DO_CONTINUE: BeginPlace(PLACE_RESUME); break;
+    case UI_DO_START: Begin(number, NULL, 0); break;
+    case UI_DO_LOAD: BeginPlace(PLACE_SLOT + number); break;
+    case UI_DO_SAVE: UiSay(PlaceSave(PLACE_SLOT + number) ? UI_SAVED : UI_NOT_SAVED); break;
+    case UI_DO_RETURN: CloseMenu(); break;
+    case UI_DO_LEAVE:
+        KeepPlace();
+        OpenTitle(UI_STRINGS);
+        break;
+    case UI_DO_LANGUAGE:
+        ChangeLanguage();
+        SettingsSave();
+        break;
+    case UI_DO_SETTINGS:
+        PacingSetMode(g_ui.settings.unlimited ? PACING_UNLIMITED : PACING_REAL_TIME);
+        SettingsSave();
+        break;
+    case UI_DO_QUIT: g_quit = true; break;
+    default: break;
+    }
+    DrawScreens();
+}
+
+/* ---- in the game ---------------------------------------------------------------------------------- */
+
+/* How many frames to run before the next refresh, to keep time. The screen refreshes 59.83 times
+ * a second and the game's clock runs at 60.10, so it's one, and now and then two. */
+static int FramesDue(void) {
+    static const double kRate = 60.0988;
+    enum { LOST = 15 };  /* this far behind, something else had the console: don't catch up */
+    const u64 now = svcGetSystemTick();
+    double behind = g_pace_start ? (double)(now - g_pace_start) / SYSCLOCK_ARM11 * kRate - g_pace_frames : LOST;
+    if (behind >= LOST || behind < -LOST) {
+        g_pace_start = now;
+        g_pace_frames = 0;
+        behind = 1;
+    }
+    int due = behind >= 2.5 ? 3 : behind >= 1.5 ? 2 : behind > -0.5 ? 1 : 0;
+    g_pace_frames += (u32)due;
+    return due;
+}
+
+/* What's held from before the game had the buttons, such as the A that closed a menu: not its. */
+static u32 g_not_its;
+static bool g_touch_not_its = true;
 
 static u16 ReadPad(void) {
     static const struct {
@@ -43,7 +310,8 @@ static u16 ReadPad(void) {
         {KEY_LEFT, 0x0200}, {KEY_RIGHT, 0x0100}, {KEY_A, 0x0080},  {KEY_L, 0x0020},
         {KEY_R, 0x0010},
     };
-    u32 held = hidKeysHeld();
+    g_not_its &= hidKeysHeld();
+    const u32 held = hidKeysHeld() & ~g_not_its;  /* (the directions are the Circle Pad's too) */
     u16 pad = 0;
     for (size_t i = 0; i < sizeof(kButtons) / sizeof(kButtons[0]); i++) {
         if (held & kButtons[i].key)
@@ -52,141 +320,132 @@ static u16 ReadPad(void) {
     return pad;
 }
 
-/* The part picked, or -1 to quit. */
-static int PickPart(void) {
-    bool there[PARTS];
-    int at = -1;
-    for (int i = PARTS - 1; i >= 0; i--) {
+/* The stylus, on the picture or on a button beside it: whichever it went down on keeps it. */
+static void ReadTouch(u16 *pad) {
+    static bool on_picture;
+    static UiButton button;
+    static bool touched;
+    const bool touching = hidKeysHeld() & KEY_TOUCH;
+    touchPosition at;
+    hidTouchRead(&at);
+    if (!touching)
+        g_touch_not_its = false;
+    const bool ours = touching && !g_touch_not_its;
+    const VideoRect r = VideoPictureRect(VIDEO_BOTTOM, g_ui.settings.picture_on_top ? VIDEO_EXACT : PictureSize());
+    if (ours && !touched) {
+        button = HaveStrips() ? UiButtonAt(at.px, at.py) : UI_NO_BUTTON;
+        on_picture = button == UI_NO_BUTTON;
+    }
+    touched = ours;
+    TouchSet(ours && on_picture, (at.px - r.left) * 256 / r.width, (at.py - r.top) * 224 / r.height);
+    const UiButton now = ours ? button : UI_NO_BUTTON;
+    *pad |= now == UI_BUTTON_B ? 0x8000 : now == UI_BUTTON_START ? 0x1000 : 0;
+    if (now == g_pressed)
+        return;
+    g_pressed = now;
+    if (now == UI_BUTTON_SCREEN) {
+        g_ui.settings.picture_on_top = !g_ui.settings.picture_on_top;
+        SettingsSave();
+    }
+    g_menu = now == UI_BUTTON_MENU;  /* opened by the caller */
+    DrawScreens();
+}
+
+static void OpenMenu(void) {
+    g_menu = true;
+    g_pressed = UI_NO_BUTTON;
+    Pause(true);
+    UiOpenGameMenu();
+    DrawScreens();
+}
+
+static void GameFrame(void) {
+    static int since_saved;
+    const u32 down = hidKeysDown();
+    if (down & KEY_SELECT) {
+        g_ui.settings.picture_on_top = !g_ui.settings.picture_on_top;
+        SettingsSave();
+        DrawScreens();
+    }
+    u16 pad = ReadPad();
+    ReadTouch(&pad);
+    if (g_menu || (down & (KEY_X | KEY_Y))) {
+        OpenMenu();
+        return;
+    }
+    const int frames = FramesDue();
+    for (int i = 0; i < frames; i++)
+        RtRunFrame(pad);
+    if (RtPartEnded()) {
+        PartEnded();
+        return;
+    }
+    if (PacingIsHolding() != g_waiting) {
+        g_waiting = !g_waiting;
+        g_toast = g_waiting ? TOAST_FRAMES : 0;
+        DrawScreens();
+    } else if (g_toast && --g_toast == 0) {
+        DrawScreens();
+    }
+    if (++since_saved >= AUTOSAVE_FRAMES) {
+        since_saved = 0;
+        PlaceSaveLater(PLACE_RESUME);
+    }
+}
+
+/* ---- all of it ---------------------------------------------------------------------------------------- */
+
+static void FindParts(void) {
+    for (int i = 0; i < UI_PARTS; i++) {
         char path[96];
         struct stat info;
         snprintf(path, sizeof(path), "%s/images/%s.sfc", DATA_DIR, kParts[i]);
-        there[i] = stat(path, &info) == 0;
-        at = there[i] ? i : at;
+        g_ui.parts[i] = stat(path, &info) == 0 && info.st_size == RT_ROM_SIZE;
     }
-    while (aptMainLoop()) {
-        hidScanInput();
-        u32 keys = hidKeysDown();
-        if (keys & KEY_START)
-            return -1;
-        if (at >= 0 && (keys & KEY_A))
-            return at;
-        int step = keys & KEY_DOWN ? 1 : keys & KEY_UP ? PARTS - 1 : 0;
-        for (int tries = 0; step && at >= 0 && tries < PARTS; tries++) {
-            at = (at + step) % PARTS;
-            if (there[at])
-                break;
-        }
-        printf("\x1b[H\nPastVanishedSnow\n\n");
-        for (int i = 0; i < PARTS; i++)
-            printf(" %c %s%s\x1b[K\n", i == at ? '>' : ' ', kPartNames[i], there[i] ? "" : " (not on the SD card)");
-        if (at < 0)
-            printf("\nExport the game from the PC version\n(see README.txt), and copy it to\n%s/\n", DATA_DIR);
-        printf("\n%sSTART: quit\n", at < 0 ? "" : "A: play   ");
-        gspWaitForVBlank();
-    }
-    return -1;
-}
-
-/* How many frames to run before the next refresh, to keep time. The screen refreshes 59.83 times
- * a second and the game's clock runs at 60.10, so it's one, and now and then two. */
-typedef struct Pacer {
-    u64 start;
-    u32 frames;
-} Pacer;
-
-static int FramesDue(Pacer *pacer) {
-    static const double kRate = 60.0988;
-    enum { LOST = 15 };  /* this far behind, it was the HOME Menu or sleep: don't catch up */
-    u64 now = svcGetSystemTick();
-    double behind = pacer->start ? Seconds(now - pacer->start) * kRate - pacer->frames : LOST;
-    if (behind >= LOST || behind < -LOST) {
-        pacer->start = now;
-        pacer->frames = 0;
-        behind = 1;
-    }
-    int due = behind >= 2.5 ? 3 : behind >= 1.5 ? 2 : behind > -0.5 ? 1 : 0;
-    pacer->frames += (u32)due;
-    return due;
-}
-
-/* A line of times on the text screen, once a second. */
-static void Status(int part, double game_ms, int frames) {
-    static double game, build, gpu, worst;
-    static int count, shown, slow;
-    VideoTimes times = VideoLastTimes();
-    game += game_ms;
-    build += times.build;
-    gpu += times.gpu;
-    worst = game_ms + times.build > worst ? game_ms + times.build : worst;
-    slow += frames > 1;
-    shown++;
-    if (++count < 60)
-        return;
-    int clock = RtClockFrames();
-    printf("\x1b[H\n%s  %02d:%02d\x1b[K\n\nGame %5.2f ms  Build %5.2f ms\x1b[K\nGPU  %5.2f ms  Worst %5.2f ms\x1b[K\n"
-           "Caught up %d of %d\x1b[K\n\nSELECT: other screen\nX: size\n",
-           kPartNames[part], clock / 3600, clock / 60 % 60, game / count, build / count, gpu / count, worst, slow, shown);
-    game = build = gpu = worst = 0;
-    count = 0;
-}
-
-/* False to quit. */
-static bool Play(int part) {
-    const char *error = "";
-    VideoSize size = VIDEO_EXACT;
-    Pacer pacer = {0};
-    printf("\x1b[2J\n%s\n", kPartNames[part]);
-    if (!RtLoadPart(kParts[part], "en", &error)) {
-        printf("\n%s\n\nSTART: back\n", error);
-        while (aptMainLoop()) {
-            hidScanInput();
-            if (hidKeysDown() & KEY_START)
-                return true;
-            gspWaitForVBlank();
-        }
-        return false;
-    }
-    printf("\x1b[2J");
-    while (aptMainLoop()) {
-        C3D_FrameSync();
-        hidScanInput();
-        u32 keys = hidKeysDown();
-        if (keys & KEY_SELECT) {
-            g_picture_on = g_picture_on == VIDEO_TOP ? VIDEO_BOTTOM : VIDEO_TOP;
-            SetScreens();
-        }
-        if (keys & KEY_X)
-            size = (VideoSize)((size + 1) % VIDEO_SIZES);
-        int frames = FramesDue(&pacer);
-        u64 start = svcGetSystemTick();
-        for (int i = 0; i < frames; i++)
-            RtRunFrame(ReadPad());
-        double game_ms = Seconds(svcGetSystemTick() - start) * 1000;
-        if (frames)
-            VideoShow(g_picture_on, size);
-        Status(part, game_ms, frames);
-        if (RtPartEnded())
-            return part + 1 == PARTS || Play(part + 1);
-    }
-    return false;
 }
 
 int main(void) {
+    aptHookCookie hook;
     gfxInitDefault();
     consoleDebugInit(debugDevice_SVC);
     RtSetDataDir(DATA_DIR);
-    bool ready = VideoInit();
-    SetScreens();
+    if (!VideoInit()) {
+        gfxExit();
+        return 1;
+    }
+    LogMachine();
+    SavesInit(DATA_DIR);
+    FindParts();
     if (!SoundInit())
         fprintf(stderr, "[sound] the DSP wouldn't start: no sound\n");
-    if (!ready) {
-        printf("The GPU wouldn't start.\n");
-    } else {
-        for (int part; (part = PickPart()) >= 0 && Play(part);)
-            printf("\x1b[2J");
-        SoundExit();
-        VideoExit();
+    UseLanguage();
+    PacingSetMode(g_ui.settings.unlimited ? PACING_UNLIMITED : PACING_REAL_TIME);
+    hidSetRepeatParameters(20, 6);
+    aptHook(&hook, OnApt, NULL);
+    OpenTitle(UI_STRINGS);
+    while (!g_quit && aptMainLoop()) {
+        C3D_FrameSync();
+        hidScanInput();
+        const u64 start = svcGetSystemTick();
+        const bool was_menu = g_menu, was_playing = g_playing;
+        if (g_menu) {
+            MenuFrame();
+            g_not_its = hidKeysHeld();
+            g_touch_not_its = true;
+        } else {
+            GameFrame();
+        }
+        const bool ran = !was_menu && was_playing && g_playing && !g_menu;
+        VideoShow(PictureScreen(), PictureSize(), ran);
+        if (ran && !g_loaded)
+            LogFrame(svcGetSystemTick() - start);
+        g_loaded = false;
     }
+    KeepPlace();
+    aptUnhook(&hook);
+    SoundExit();
+    SavesExit();
+    VideoExit();
     gfxExit();
     return 0;
 }

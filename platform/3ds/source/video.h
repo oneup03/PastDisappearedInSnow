@@ -1,25 +1,32 @@
 #pragma once
+#include "canvas.h"
 #include "types.h"
 
-/* Puts the runtime's picture on a screen with the GPU. */
+/* Both screens, with the GPU: the runtime's picture on one of them, and a canvas over each. */
 
-typedef enum VideoScreen { VIDEO_TOP, VIDEO_BOTTOM } VideoScreen;
+typedef enum VideoScreen { VIDEO_TOP, VIDEO_BOTTOM, VIDEO_NEITHER } VideoScreen;
 /* Every pixel as it is; the right shape, as tall as the screen; or as wide as it too. */
-typedef enum VideoSize { VIDEO_EXACT, VIDEO_FIT, VIDEO_STRETCH, VIDEO_SIZES } VideoSize;
+typedef enum VideoSize { VIDEO_EXACT, VIDEO_FIT, VIDEO_STRETCH } VideoSize;
+
+typedef struct VideoRect {
+    int left, top, width, height;
+} VideoRect;
 
 bool VideoInit(void);
 void VideoExit(void);
 
-/* Draws the last frame the runtime ran. Waits for the GPU to finish the one before. */
-void VideoShow(VideoScreen screen, VideoSize size);
+/* To draw on, as big as the screen: what's on it goes over the picture. Say when it has changed. */
+Canvas *VideoCanvas(VideoScreen screen);
+void VideoCanvasChanged(VideoScreen screen);
 
-/* For the status line: the last frame's times, in ms. */
-typedef struct VideoTimes {
-    float build;  /* the CPU's share */
-    float gpu;    /* the GPU's, for the frame before */
-    bool on_cpu;  /* drawn by PictureDraw */
-} VideoTimes;
-VideoTimes VideoLastTimes(void);
+/* Draws the last frame the runtime ran on `picture`, and the canvases. new_picture: it has run one
+ * since the last time. Waits for the GPU to finish the one before. */
+void VideoShow(VideoScreen picture, VideoSize size, bool new_picture);
+
+/* Where that puts the picture. */
+VideoRect VideoPictureRect(VideoScreen screen, VideoSize size);
 
 /* The picture in video memory, as 0xRRGGBBAA rows of 256, for the checks. */
 void VideoReadPicture(uint32 *pixels);
+/* Whether the last picture was drawn by PictureDraw. */
+bool VideoPictureOnCpu(void);

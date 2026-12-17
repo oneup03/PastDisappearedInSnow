@@ -1,11 +1,9 @@
-/* What src/ calls that isn't here yet: the launcher's options, the stylus, the next part. */
+/* What src/ calls that the PC version has elsewhere: the launcher's options, the next part. */
 #include "rt_game.h"
 
 #include <stdio.h>
 
 #include "bsx_wram.h"
-#include "cpu_state.h"
-#include "mouse.h"
 #include "options.h"
 #include "session.h"
 #include "soundtrack.h"
@@ -23,21 +21,6 @@ float SoundtrackOnFrame(int part, int loop) {
 }
 void SoundtrackStop(void) {}
 void SoundtrackShutdown(void) {}
-
-void MouseOnFrame(uint8 *ram) { (void)ram; }
-
-/* The doubled pad number in X, as the original leaves it, and no motion. */
-static RecompReturn NoMotion(CpuState *cpu) {
-    cpu->X = (uint16)(WramRead16(cpu->ram, (uint32)cpu->S + 5) * 2);
-    cpu->A = 0;
-    cpu->S += 2;
-    return RECOMP_RETURN_NORMAL;
-}
-
-RecompReturn HleMouseX(CpuState *cpu);
-RecompReturn HleMouseY(CpuState *cpu);
-RecompReturn HleMouseX(CpuState *cpu) { return NoMotion(cpu); }
-RecompReturn HleMouseY(CpuState *cpu) { return NoMotion(cpu); }
 
 static bool g_part_ended;
 void SessionRequestNextPart(void) { g_part_ended = true; }

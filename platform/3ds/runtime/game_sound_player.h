@@ -10,8 +10,8 @@ bool GameSoundsLoad(const char *part);
 /* What the game has put in the driver's port. */
 void GameSoundAsk(bool music, uint8 number);
 
-/* The game has changed to its second bank of sounds. */
-void GameSoundsSecondBank(void);
+/* Which of its two banks of sounds the game is using. */
+void GameSoundsBank(bool second);
 
 /* ---- from the platform */
 

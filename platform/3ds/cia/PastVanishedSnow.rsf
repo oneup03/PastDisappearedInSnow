@@ -1,13 +1,7 @@
-# makerom RSF for the speed test's CIA. The Makefile gives APP_UNIQUE_ID and APP_RSF_TITLE
-# (-D), so a TAG= build installs beside the others.
+# makerom's settings for the CIA. The Makefile gives APP_UNIQUE_ID and APP_RSF_TITLE (-D).
 #
-# Memory: an Old 3DS's 64 MB mode, on a New 3DS too (SystemModeExt Legacy), so both
-# measure in the memory the release will have.
-# Clock: 268 MHz without L2 here, so a New 3DS measures as an Old one. ptm:sysm is granted
-# so that holding R at launch can turn the New 3DS's 804 MHz and L2 on through
-# osSetSpeedupEnable (neither launch path applies CpuSpeed by itself anyway).
-# CustomBackdoor: Luma3DS's SVC 0x80, for the CPU counters (hold L at launch). Luma3DS
-# checks no SVC permissions, so this only says what the program calls.
+# Memory: an Old 3DS's 64 MB mode, on a New 3DS too (SystemModeExt Legacy), as it's enough.
+# Clock: an Old 3DS's 268 MHz, which is enough as well, and easier on the battery.
 BasicInfo:
   Title                   : "$(APP_RSF_TITLE)"
   ProductCode             : "CTR-P-PVST"
@@ -144,11 +138,9 @@ AccessControlInfo:
     StopDma: 86
     GetDmaState: 87
     RestartDma: 88
-    Backdoor: 123
-    CustomBackdoor: 128
 
   # Services: APT, files, the screens, buttons, the clock (ptm:sysm) and model (cfg:u).
-  # dsp::DSP for the sound to come.
+  # The sound (dsp::DSP).
   ServiceAccessControl:
    - APT:U
    - cfg:u

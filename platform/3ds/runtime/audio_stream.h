@@ -8,5 +8,11 @@
  * is come to gradually over the samples taken. */
 void AudioStreamPull(int16 *out, int samples);
 
+/* While the game is paused: nothing is taken, and silence is heard. */
+void AudioStreamPause(bool paused);
+
+/* Times it has run out part way, since the start: each is a click or a gap. */
+int AudioStreamGaps(void);
+
 /* How fast it should play, near 1: what keeps it with the game's clock. */
 float AudioStreamRatio(void);

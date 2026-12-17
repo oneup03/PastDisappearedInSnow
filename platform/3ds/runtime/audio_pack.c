@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "audio.h"
+#include "audio_pack.h"
 #include "audio_parts.h"
 #include "host_paths.h"
 #include "read_ahead.h"
@@ -60,6 +61,12 @@ static long g_at;       /* where in the recording is next, or -1 */
 
 void AudioSetDirectory(const char *dir) { (void)dir; }
 
+/* How long a file of so many samples is. */
+static long QoaSize(long samples) {
+    const long last = samples % QOA_FRAME_LEN, slices = (last + QOA_SLICE_LEN - 1) / QOA_SLICE_LEN;
+    return HEADER + samples / QOA_FRAME_LEN * FRAME_BYTES + (last ? (long)QOA_FRAME_SIZE(CHANNELS, slices) : 0);
+}
+
 static bool Open(PackFile *f, const char *leaf) {
     char path[300];
     unsigned char bytes[HEADER * 2];
@@ -72,9 +79,10 @@ static bool Open(PackFile *f, const char *leaf) {
     if (fread(bytes, 1, sizeof(bytes), f->file) == sizeof(bytes) && qoa_decode_header(bytes, sizeof(bytes), &qoa) &&
         qoa.channels == CHANNELS && qoa.samplerate == RATE) {
         f->samples = (long)qoa.samples;
-        return true;
+        if (fseek(f->file, 0, SEEK_END) == 0 && ftell(f->file) == QoaSize(f->samples))
+            return true;
     }
-    fprintf(stderr, "[audio] %s isn't as it should be\n", leaf);
+    fprintf(stderr, "[audio] %s isn't as it should be: copy it again\n", leaf);
     fclose(f->file);
     f->file = NULL;
     return false;
@@ -203,6 +211,7 @@ bool PartLoad(int part) {
     return true;
 }
 
+void AudioPackLoad(int part) { PartLoad(part); }
 void PartsPrepare(int part) { (void)part; }
 
 void RecordingSeek(const AudioPart *from, int rate, double media) {

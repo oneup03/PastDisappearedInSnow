@@ -464,21 +464,16 @@ static void FileStatus(char *first, char *second, size_t size) {
     }
 }
 
-/* SnesDesktopHostGame.publish_native_field: the title, over whatever the game drew. */
-void TitlePublishField(uint8_t *field, unsigned number) {
-    (void)number;
-    if (!g_waiting && !g_covering && !g_fading)
-        return;
-    g_field = field;
-    g_frame++;
+/* All of the title that doesn't change, and the prompt if it's asked for. */
+static void DrawTitle(bool prompt) {
+    const Rgb pale = {230, 236, 255}, gold = {255, 230, 120};
     DrawSky();
     DrawSnow(g_frame);
-    const Rgb pale = {230, 236, 255}, gold = {255, 230, 120};
     if (strcmp(OptionsLanguage(), "ja") == 0) {
         /* BS探偵倶楽部, 〜雪に消えた過去〜, なにかキーを押してください */
         DrawLogo("BS\x92\x54\x92\xe3\x8b\xe4\x8a\x79\x95\x94", 44, LOGO_SCALE);
         DrawItalic("\x81\x60\x90\xe1\x82\xc9\x8f\xc1\x82\xa6\x82\xbd\x89\xdf\x8b\x8e\x81\x60", 106, pale);
-        if (g_waiting && g_frame / BLINK_FRAMES % 2 == 0)
+        if (prompt)
             DrawText("\x82\xc8\x82\xc9\x82\xa9\x83\x4c\x81\x5b\x82\xf0\x89\x9f\x82\xb5\x82\xc4"
                      "\x82\xad\x82\xbe\x82\xb3\x82\xa2", 150, gold);
     } else if (strncmp(OptionsLanguage(), "zh", 2) == 0) {
@@ -486,15 +481,34 @@ void TitlePublishField(uint8_t *field, unsigned number) {
         DrawLogo("BS\xe4\xbe\xa6\xe6\x8e\xa2\xe4\xbf\xb1\xe4\xb9\x90\xe9\x83\xa8", 44, LOGO_SCALE);
         DrawItalic("\xef\xbd\x9e\xe6\xb6\x88\xe5\xa4\xb1\xe5\x9c\xa8\xe9\x9b\xaa\xe4\xb8\xad\xe7\x9a\x84"
                    "\xe8\xbf\x87\xe5\x8e\xbb\xef\xbd\x9e", 106, pale);
-        if (g_waiting && g_frame / BLINK_FRAMES % 2 == 0)
+        if (prompt)
             DrawText("\xe8\xaf\xb7\xe6\x8c\x89\xe4\xbb\xbb\xe6\x84\x8f\xe9\x94\xae", 150, gold);
     } else {
         DrawLogo("BS", 30, LOGO_SCALE);
         DrawLogo("Detective Club", 66, LOGO_SCALE);
         DrawItalic("~ The Past That Disappeared in the Snow ~", 112, pale);
-        if (g_waiting && g_frame / BLINK_FRAMES % 2 == 0)
+        if (prompt)
             DrawText("Press any key", 150, gold);
     }
+    const char *line = "1988, 1989, 1997 Nintendo";
+    int left = (WIDTH - (TextWidth(line, 1) + 9)) / 2;
+    DrawCopyright(left, 211 + 2, (Rgb){200, 205, 225});
+    DrawTextAt(line, left + 9, 211, (Rgb){200, 205, 225}, false);
+}
+
+void TitleDrawScreen(uint8_t *field) {
+    g_field = field;
+    DrawTitle(false);
+}
+
+/* SnesDesktopHostGame.publish_native_field: the title, over whatever the game drew. */
+void TitlePublishField(uint8_t *field, unsigned number) {
+    (void)number;
+    if (!g_waiting && !g_covering && !g_fading)
+        return;
+    g_field = field;
+    g_frame++;
+    DrawTitle(g_waiting && g_frame / BLINK_FRAMES % 2 == 0);
     static char status[2][96];
     static bool status_known;
     if (!status_known) {
@@ -504,10 +518,6 @@ void TitlePublishField(uint8_t *field, unsigned number) {
     const Rgb muted = {200, 208, 232};
     DrawOutlined(status[0], 172, muted);
     DrawOutlined(status[1], 186, muted);
-    const char *line = "1988, 1989, 1997 Nintendo";
-    int left = (WIDTH - (TextWidth(line, 1) + 9)) / 2;
-    DrawCopyright(left, 211 + 2, (Rgb){200, 205, 225});
-    DrawTextAt(line, left + 9, 211, (Rgb){200, 205, 225}, false);
     if (g_fading) {
         /* Fade the title to black; the game's own fade-in follows. */
         float keep = (float)g_fade / FADE_FRAMES;

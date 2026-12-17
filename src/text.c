@@ -516,7 +516,7 @@ static void LoadLanguageFont(void) {
 }
 
 /* Japanese is needed in every language, for anything not yet translated. */
-static void LoadFonts(void) {
+void TextLoadFonts(void) {
     LoadLanguageFont();
     if (g_font_ready)
         return;
@@ -819,7 +819,7 @@ void TextOnImageLoaded(int part) {
     g_run_count = 0;
     g_name_count = 0;
     g_wide_count = 0;
-    LoadFonts();
+    TextLoadFonts();
     if (!IsTranslating())
         return;
     LoadTranslation(kKeys[part]);

@@ -55,7 +55,7 @@ void SoundPlay(int voice, const int16 *pcm, int samples, int channels) {
         return;
     Voice *v = &g_voices[voice];
     LightLock_Lock(&g_lock);
-    ndspChnReset(voice);
+    ndspChnReset(voice);  /* (which also ends a pause) */
     ndspChnSetInterp(voice, NDSP_INTERP_LINEAR);
     ndspChnSetRate(voice, RATE);
     ndspChnSetFormat(voice, channels == 2 ? NDSP_FORMAT_STEREO_PCM16 : NDSP_FORMAT_MONO_PCM16);
@@ -77,6 +77,13 @@ void SoundStop(int voice, bool fade) {
     else
         ndspChnWaveBufClear(voice);
     LightLock_Unlock(&g_lock);
+}
+
+void SoundPause(bool paused) {
+    if (!g_on)
+        return;
+    for (int i = 0; i < SOUND_VOICES; i++)
+        ndspChnSetPaused(i, paused);
 }
 
 /* Each time the DSP has finished a frame, on libctru's sound thread. */

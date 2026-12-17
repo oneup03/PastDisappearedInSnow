@@ -119,7 +119,7 @@ bool GameSoundsLoad(const char *part) {
     return good;
 }
 
-void GameSoundsSecondBank(void) { g_bank = 1; }
+void GameSoundsBank(bool second) { g_bank = second; }
 
 void GameSoundAsk(bool music, uint8 number) {
     const int voice = music ? SOUND_MUSIC : SOUND_EFFECT;

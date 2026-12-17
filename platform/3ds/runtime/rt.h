@@ -22,6 +22,21 @@ void RtSetDataDir(const char *dir);
  * "zh-Hans" or "ja") and reset the console. False, with why in *error, if it can't. */
 bool RtLoadPart(const char *part, const char *language, const char **error);
 
+/* The part that's loaded, by number, or -1. */
+int RtPart(void);
+
+/* The whole machine between two frames, to carry on from later. A state is for the part it was
+ * saved in, but for any language. Loading one needs that part loaded first: StatePart says which,
+ * or -1 for something that isn't a state. */
+size_t RtStateSize(void);
+void RtSaveState(void *state);
+int RtStatePart(const void *state, size_t size);
+bool RtLoadState(const void *state, size_t size);
+
+/* The cartridge's own memory, where the game keeps its score between parts. It's kept when a part
+ * is loaded. */
+uint8 *RtSaveMemory(void);
+
 /* One picture's worth of the game. pad is the Super Famicom pad: B Y Select Start Up Down Left
  * Right A X L R from bit 15 down to bit 4. */
 void RtRunFrame(uint16 pad);

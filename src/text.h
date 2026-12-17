@@ -9,6 +9,9 @@
 /* Choose a language by its folder under translation/, or "ja" for the original. */
 void TextSetLanguage(const char *language);
 
+/* Its fonts, for anything that needs them before a part is loaded, which does it too. */
+void TextLoadFonts(void);
+
 /* The machine has just loaded a part's image. Applies the language to it. */
 void TextOnImageLoaded(int part);
 

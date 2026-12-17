@@ -37,13 +37,18 @@ static void Check(const char *part, FILE *log) {
         fprintf(log, "%s: %s\n", part, error);
         return;
     }
+    Canvas *canvas = VideoCanvas(VIDEO_BOTTOM);
+    CanvasFill(canvas, 0, 0, canvas->width, canvas->height, CANVAS_RGB(0, 0, 0));
+    CanvasTextCentred(canvas, 0, canvas->width, 100, "Checking the picture, as fast as it goes:", CANVAS_RGB(255, 255, 255));
+    CanvasTextCentred(canvas, 0, canvas->width, 116, "so the game's clock runs fast too.", CANVAS_RGB(255, 255, 255));
+    VideoCanvasChanged(VIDEO_BOTTOM);
     for (int frame = 0; frame < FRAMES_A_PART && aptMainLoop(); frame++) {
         hidScanInput();
         if (hidKeysDown() & KEY_START)
             break;
         RtRunFrame(0);
-        VideoShow(VIDEO_TOP, VIDEO_EXACT);
-        if (frame % EVERY != 0 || VideoLastTimes().on_cpu)
+        VideoShow(VIDEO_TOP, VIDEO_EXACT, true);
+        if (frame % EVERY != 0 || VideoPictureOnCpu())
             continue;
         VideoReadPicture(g_gpu);
         PictureDraw(g_cpu);
@@ -75,8 +80,6 @@ static void Check(const char *part, FILE *log) {
 int main(void) {
     gfxInitDefault();
     consoleDebugInit(debugDevice_SVC);
-    consoleInit(GFX_BOTTOM, NULL);
-    printf("\nChecking the picture.\n\nThis runs as fast as it can, so the\ngame's clock does too.\n\nSTART: next part\n");
     RtSetDataDir(DATA_DIR);
     FILE *log = fopen(DATA_DIR "/check.txt", "w");
     if (log && VideoInit()) {

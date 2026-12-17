@@ -1,5 +1,6 @@
 /* The GPU's side of picture.h: each frame's rectangles go into a 256x224 picture in video memory,
- * and that goes on a screen. */
+ * and that goes on a screen, under that screen's canvas. A screen where nothing has changed is left
+ * as it is. */
 #include "video.h"
 
 #include <3ds.h>
@@ -14,7 +15,8 @@ enum {
     TOP_WIDTH = 400,
     BOTTOM_WIDTH = 320,
     TARGET_SIZE = 256,
-    SCREEN_RECTS = 1,  /* after the picture's own */
+    SCREEN_RECTS = 4,  /* after the picture's own: the picture and the canvas, for each screen */
+    CANVAS_STRIDE = 512, CANVAS_ROWS = 256,
     STENCIL_SPRITE = 1,
     NO_DEPTH = -1,
 };
@@ -34,9 +36,15 @@ static C3D_Tex g_cpu_texture;     /* or by PictureDraw */
 static uint32 *g_cpu_pixels;
 static C3D_RenderTarget *g_screens[2];
 static C3D_Mtx g_to_picture, g_to_screen[2];
-static VideoTimes g_times;
+static bool g_on_cpu;
 
-static double Milliseconds(u64 ticks) { return (double)ticks * 1000 / SYSCLOCK_ARM11; }
+static Canvas g_canvases[2];
+static C3D_Tex g_canvas_textures[2];
+static bool g_canvas_changed[2];
+static struct {
+    VideoScreen picture;
+    VideoSize size;
+} g_shown = {VIDEO_NEITHER, VIDEO_EXACT};
 
 static bool MakeTexture(C3D_Tex *texture, GPU_TEXCOLOR format) {
     if (!C3D_TexInit(texture, TARGET_SIZE, TARGET_SIZE, format))
@@ -72,6 +80,18 @@ bool VideoInit(void) {
     if (!g_pic.vertices || !g_indices || !g_cpu_pixels || !MakeTexture(&g_cpu_texture, GPU_RGBA8) ||
         !C3D_TexInitVRAM(&g_target_texture, TARGET_SIZE, TARGET_SIZE, GPU_RGBA8))
         return false;
+    for (int i = 0; i < 2; i++) {
+        Canvas *c = &g_canvases[i];
+        c->pixels = (uint16 *)linearAlloc(CANVAS_STRIDE * CANVAS_ROWS * 2);
+        if (!c->pixels || !C3D_TexInitVRAM(&g_canvas_textures[i], CANVAS_STRIDE, CANVAS_ROWS, GPU_RGBA5551))
+            return false;
+        memset(c->pixels, 0, CANVAS_STRIDE * CANVAS_ROWS * 2);
+        c->width = i == VIDEO_TOP ? TOP_WIDTH : BOTTOM_WIDTH;
+        c->height = SCREEN_HEIGHT;
+        c->stride = CANVAS_STRIDE;
+        C3D_TexSetFilter(&g_canvas_textures[i], GPU_NEAREST, GPU_NEAREST);
+        g_canvas_changed[i] = true;
+    }
     for (int i = 0; i < rects; i++) {
         static const uint8 kCorners[6] = {0, 2, 1, 1, 2, 3};
         for (int c = 0; c < 6; c++)
@@ -161,45 +181,77 @@ static void DrawPicture(void) {
     C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0);
 }
 
-static void DrawScreen(VideoScreen screen, VideoSize size, C3D_Tex *picture) {
+VideoRect VideoPictureRect(VideoScreen screen, VideoSize size) {
     const int wide = screen == VIDEO_TOP ? TOP_WIDTH : BOTTOM_WIDTH;
-    int width = PIC_WIDTH, height = PIC_HEIGHT;
+    VideoRect r = {.width = PIC_WIDTH, .height = PIC_HEIGHT};
     if (size != VIDEO_EXACT) {
-        height = SCREEN_HEIGHT;
+        r.height = SCREEN_HEIGHT;
         /* The console's pixels are 8:7, so 256x224 of them are 293x224 square ones. */
-        width = size == VIDEO_FIT ? 313 : wide;
+        r.width = size == VIDEO_FIT ? 313 : wide;
     }
-    const int left = (wide - width) / 2, top = (SCREEN_HEIGHT - height) / 2;
-    PicVertex *to = g_pic.vertices + PIC_MAX_RECTS * 4;
+    r.left = (wide - r.width) / 2;
+    r.top = (SCREEN_HEIGHT - r.height) / 2;
+    return r;
+}
+
+/* from: the part of the texture that's shown, from its top left, in 256ths of its size. */
+static void DrawTexture(int rect, C3D_Tex *texture, VideoRect at, int from_width, int from_height) {
+    PicVertex *to = g_pic.vertices + (PIC_MAX_RECTS + rect) * 4;
     for (int corner = 0; corner < 4; corner++) {
         int right = corner & 1, down = corner >> 1;
         to[corner] = (PicVertex){
-            .x = (int16)(left + right * width), .y = (int16)(top + down * height),
-            .u0 = (int16)(right * PIC_WIDTH), .v0 = (int16)(down * PIC_HEIGHT),
+            .x = (int16)(at.left + right * at.width), .y = (int16)(at.top + down * at.height),
+            .u0 = (int16)(right * from_width), .v0 = (int16)(down * from_height),
             .r = 255, .g = 255, .b = 255, .a = 255,
         };
     }
     GSPGPU_FlushDataCache(to, 4 * sizeof(PicVertex));
-    GPU_TEXTURE_FILTER_PARAM filter = size == VIDEO_EXACT ? GPU_NEAREST : GPU_LINEAR;
-    C3D_TexSetFilter(picture, filter, filter);
-    C3D_TexSetWrap(picture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    C3D_TexBind(0, texture);
+    DrawRects(PIC_MAX_RECTS + rect, 1);
+}
 
+static void DrawScreen(VideoScreen screen, C3D_Tex *picture, VideoSize size) {
+    const Canvas *canvas = &g_canvases[screen];
     C3D_RenderTargetClear(g_screens[screen], C3D_CLEAR_COLOR, 0, 0);  /* 24 bits, with no alpha */
     C3D_FrameDrawOn(g_screens[screen]);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_projection, &g_to_screen[screen]);
-    C3D_AlphaTest(false, GPU_ALWAYS, 0);
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     Step(0, GPU_REPLACE, GPU_TEXTURE0, GPU_TEXTURE0, GPU_TEXTURE0, false, false, GPU_TEXTURE0);
     for (int stage = 1; stage < 6; stage++)
         C3D_TexEnvInit(C3D_GetTexEnv(stage));
-    C3D_TexBind(0, picture);
-    DrawRects(PIC_MAX_RECTS, SCREEN_RECTS);
+    if (picture) {
+        GPU_TEXTURE_FILTER_PARAM filter = size == VIDEO_EXACT ? GPU_NEAREST : GPU_LINEAR;
+        C3D_TexSetFilter(picture, filter, filter);
+        C3D_TexSetWrap(picture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        C3D_AlphaTest(false, GPU_ALWAYS, 0);
+        DrawTexture(screen * 2, picture, VideoPictureRect(screen, size), PIC_WIDTH, PIC_HEIGHT);
+    }
+    C3D_AlphaTest(true, GPU_GREATER, 0);
+    /* (the shader takes a texture to be 256 across, and this one is twice that) */
+    DrawTexture(screen * 2 + 1, &g_canvas_textures[screen], (VideoRect){0, 0, canvas->width, canvas->height},
+                canvas->width * 256 / CANVAS_STRIDE, canvas->height);
 }
 
-void VideoShow(VideoScreen screen, VideoSize size) {
+Canvas *VideoCanvas(VideoScreen screen) { return &g_canvases[screen]; }
+void VideoCanvasChanged(VideoScreen screen) { g_canvas_changed[screen] = true; }
+bool VideoPictureOnCpu(void) { return g_on_cpu; }
+
+static void Upload(u32 *from, int width, int height, u32 *to, GX_TRANSFER_FORMAT format, size_t bytes) {
+    GSPGPU_FlushDataCache(from, bytes);
+    C3D_SyncDisplayTransfer(from, GX_BUFFER_DIM(width, height), to, GX_BUFFER_DIM(width, height),
+                            GX_TRANSFER_OUT_TILED(1) | GX_TRANSFER_IN_FORMAT(format) | GX_TRANSFER_OUT_FORMAT(format));
+}
+
+void VideoShow(VideoScreen screen, VideoSize size, bool new_picture) {
+    const bool moved = screen != g_shown.picture || size != g_shown.size;
+    bool draw[2];
+    for (int i = 0; i < 2; i++)
+        draw[i] = g_canvas_changed[i] || moved || (new_picture && (int)screen == i);
+    if (!draw[0] && !draw[1])
+        return;
+    g_shown.picture = screen;
+    g_shown.size = size;
     C3D_FrameBegin(0);
-    g_times.gpu = (float)C3D_GetDrawingTime();
-    u64 start = svcGetSystemTick();
     C3D_BindProgram(&g_shader);
     C3D_SetAttrInfo(&g_attributes);
     C3D_BufInfo *buffers = C3D_GetBufInfo();
@@ -208,31 +260,34 @@ void VideoShow(VideoScreen screen, VideoSize size) {
     C3D_CullFace(GPU_CULL_NONE);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
 
-    C3D_Tex *picture = &g_target_texture;
-    g_times.on_cpu = !PictureBuild(&g_pic);
-    for (int i = 0; i < PIC_TEX_COUNT; i++) {
-        if (g_pic.written[i].from < g_pic.written[i].to)
-            GSPGPU_FlushDataCache((uint8 *)g_pic.textures[i] + g_pic.written[i].from,
-                                  g_pic.written[i].to - g_pic.written[i].from);
+    for (int i = 0; i < 2; i++) {
+        if (g_canvas_changed[i])
+            Upload((u32 *)(uintptr_t)g_canvases[i].pixels, CANVAS_STRIDE, CANVAS_ROWS, (u32 *)g_canvas_textures[i].data,
+                   GX_TRANSFER_FMT_RGB5A1, CANVAS_STRIDE * CANVAS_ROWS * 2);
+        g_canvas_changed[i] = false;
     }
-    if (g_times.on_cpu) {
-        picture = &g_cpu_texture;
-        PictureDraw(g_cpu_pixels);
-        GSPGPU_FlushDataCache(g_cpu_pixels, TARGET_SIZE * TARGET_SIZE * 4);
-        C3D_SyncDisplayTransfer(g_cpu_pixels, GX_BUFFER_DIM(TARGET_SIZE, TARGET_SIZE), (u32 *)g_cpu_texture.data,
-                                GX_BUFFER_DIM(TARGET_SIZE, TARGET_SIZE),
-                                GX_TRANSFER_OUT_TILED(1) | GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
-                                    GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8));
-    } else {
-        GSPGPU_FlushDataCache(g_pic.vertices, (u32)g_pic.rects * 4 * sizeof(PicVertex));
-        DrawPicture();
+    if (new_picture) {
+        g_on_cpu = !PictureBuild(&g_pic);
+        for (int i = 0; i < PIC_TEX_COUNT; i++) {
+            if (g_pic.written[i].from < g_pic.written[i].to)
+                GSPGPU_FlushDataCache((uint8 *)g_pic.textures[i] + g_pic.written[i].from,
+                                      g_pic.written[i].to - g_pic.written[i].from);
+        }
+        if (g_on_cpu) {
+            PictureDraw(g_cpu_pixels);
+            Upload(g_cpu_pixels, TARGET_SIZE, TARGET_SIZE, (u32 *)g_cpu_texture.data, GX_TRANSFER_FMT_RGBA8,
+                   TARGET_SIZE * TARGET_SIZE * 4);
+        } else {
+            GSPGPU_FlushDataCache(g_pic.vertices, (u32)g_pic.rects * 4 * sizeof(PicVertex));
+            DrawPicture();
+        }
     }
-    DrawScreen(screen, size, picture);
-    g_times.build = (float)Milliseconds(svcGetSystemTick() - start);
+    for (int i = 0; i < 2; i++) {
+        if (draw[i])
+            DrawScreen((VideoScreen)i, (int)screen != i ? NULL : g_on_cpu ? &g_cpu_texture : &g_target_texture, size);
+    }
     C3D_FrameEnd(0);
 }
-
-VideoTimes VideoLastTimes(void) { return g_times; }
 
 void VideoReadPicture(uint32 *pixels) {
     C3D_FrameSync();

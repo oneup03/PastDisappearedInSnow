@@ -1,4 +1,4 @@
-# Nintendo 3DS build (devkitARM, libctru, citro3d). A work in progress: no sound or menus yet.
+# Nintendo 3DS build (devkitARM, libctru, citro3d).
 #
 #   export DEVKITPRO=/opt/devkitpro DEVKITARM=$DEVKITPRO/devkitARM
 #   make            build/PastVanishedSnow.3dsx (SMDH embedded)
@@ -42,8 +42,9 @@ SRC_FILES := bsx_hle.c text.c font.c pacing.c script.c art.c endings.c title.c a
 LOCAL_C   := $(sort $(wildcard runtime/*.c))
 APP_C     := $(sort $(wildcard source/*.c))
 SHARED    := $(patsubst %.c,$(OBJDIR)/%.o,$(LOCAL_C)) $(patsubst %.c,$(OBJDIR)/src/%.o,$(SRC_FILES)) \
-             $(OBJDIR)/source/video.o $(OBJDIR)/source/sound.o $(OBJDIR)/picture_shbin.o
-OBJS      := $(SHARED) $(OBJDIR)/source/main.o
+             $(OBJDIR)/source/video.o $(OBJDIR)/source/sound.o \
+             $(OBJDIR)/source/files.o $(OBJDIR)/picture_shbin.o
+OBJS      := $(SHARED) $(OBJDIR)/source/main.o $(OBJDIR)/source/saves.o
 CHECK_OBJS := $(SHARED) $(OBJDIR)/tests/check_gpu.o
 
 # --- flags ---------------------------------------------------------------------------
@@ -55,12 +56,12 @@ CFLAGS = $(ARCH) -mword-relocations -ffunction-sections -fdata-sections \
          -Icompat -Iruntime -I$(SRC) -Isource -I$(OBJDIR) -I$(TOP)/minimp3 -I$(TOP)/qoa \
          -Iopendsp/library/include -I$(CTRULIB)/include \
          -D__3DS__ -DNDEBUG
-LDFLAGS = -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections -Wl,-Map,$(OBJDIR)/$(notdir $@).map
+LDFLAGS = -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections -Wl,--wrap=fopen -Wl,-Map,$(OBJDIR)/$(notdir $@).map
 OPENDSP := opendsp/library/lib/libopendsp.a
 LIBS    := $(OPENDSP) -L$(CTRULIB)/lib -lcitro3d -lctru -lm
 
 # The app's own files are held to -Wextra too.
-$(patsubst %.c,$(OBJDIR)/%.o,$(APP_C) $(LOCAL_C)): CFLAGS += -Wextra
+$(patsubst %.c,$(OBJDIR)/%.o,$(APP_C) $(LOCAL_C)): CFLAGS += -Wextra -Wno-missing-field-initializers
 
 .PHONY: all cia dist check clean
 all: $(OUT)/$(TARGET).3dsx
@@ -70,6 +71,8 @@ $(OBJDIR)/picture_shbin.o: source/picture.v.pica
 	$(PICASSO) -o $(OBJDIR)/picture.shbin $<
 	$(BIN2S) -H $(OBJDIR)/picture_shbin.h $(OBJDIR)/picture.shbin | $(CC) -x assembler-with-cpp $(ARCH) -c - -o $@
 $(OBJDIR)/source/video.o: $(OBJDIR)/picture_shbin.o
+# Whenever anything else is, so that the time it was built, in log.txt, is right.
+$(OBJDIR)/source/main.o: $(SHARED) $(OBJDIR)/source/saves.o
 
 $(OBJDIR)/src/%.o: $(SRC)/%.c
 	@mkdir -p $(dir $@)

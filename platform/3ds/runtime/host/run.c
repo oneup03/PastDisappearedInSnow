@@ -2,14 +2,15 @@
  *
  * usage: run <data dir> <part> <language> <frames> [--hash] [--dump <mm:ss:ff> <file>]... [--stats <file>]
  *            [--picture <dir>] [--press <seed>] [--looks <file>]
- *            [--sound <file>]
+ *            [--sound <file>] [--states <frames>]
  *
  * --hash prints RtStateHash() at each whole minute of the game's clock. --dump saves the state the
  * first time the clock reads that, or the picture if the file is a .ppm. --stats writes a line a
  * frame. --picture checks every frame's picture (check_picture.h) and saves the wrong ones there.
  * --press presses buttons at random, to get to what no input never shows. --looks writes a line for
  * each frame that looks different from the last: compare two builds' to see if they draw the same.
- * --sound writes what's heard (host_sound.h). */
+ * --sound writes what's heard (host_sound.h). --states saves the machine every so many frames, loads
+ * the part afresh and then the state, and sees that it goes on as it did without. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,33 @@ static void Look(FILE *f, int frame) {
     last = hash;
 }
 
+/* From now: some frames, then the same again from a saved state. Leaves the machine as they end. */
+static bool CheckState(const char *part, const char *language, uint32 *seed) {
+    enum { FRAMES = 60 };
+    uint16 pads[FRAMES];
+    uint32 hashes[FRAMES];
+    const size_t size = RtStateSize();
+    const char *error;
+    void *state = malloc(size);
+    RtSaveState(state);
+    for (int i = 0; i < FRAMES; i++) {
+        pads[i] = *seed ? RandomPad(seed) : 0;
+        RtRunFrame(pads[i]);
+        hashes[i] = RtStateHash();
+    }
+    bool good = RtLoadPart(part, language, &error) && RtLoadState(state, size);
+    for (int i = 0; i < FRAMES && good; i++) {
+        RtRunFrame(pads[i]);
+        if (RtStateHash() != hashes[i]) {
+            int clock = RtClockFrames();
+            printf("state: not the same %d frames on, clock %02d:%02d.%02d\n", i + 1, clock / 3600, clock / 60 % 60, clock % 60);
+            good = false;
+        }
+    }
+    free(state);
+    return good;
+}
+
 static bool Dump(const char *path) {
     static uint32 pixels[PIC_WIDTH * PIC_HEIGHT];
     size_t length = strlen(path);
@@ -62,7 +90,7 @@ static bool Dump(const char *path) {
 int main(int argc, char **argv) {
     if (argc < 5) {
         fprintf(stderr, "usage: run <data dir> <part> <language> <frames> [--hash] [--dump mm:ss:ff file] [--stats file] "
-                        "[--picture dir] [--press seed] [--looks file] [--sound file]\n");
+                        "[--picture dir] [--press seed] [--looks file] [--sound file] [--states frames]\n");
         return 2;
     }
     struct {
@@ -74,6 +102,7 @@ int main(int argc, char **argv) {
     FILE *stats = NULL, *looks = NULL;
     const char *picture_dir = NULL;
     bool sound = false;
+    int states = 0, states_checked = 0, states_wrong = 0;
     uint32 seed = 0;
     for (int i = 5; i < argc; i++) {
         if (strcmp(argv[i], "--hash") == 0) {
@@ -86,6 +115,8 @@ int main(int argc, char **argv) {
             looks = fopen(argv[++i], "w");
         } else if (strcmp(argv[i], "--sound") == 0 && i + 1 < argc) {
             sound = HostSoundOpen(argv[++i]);
+        } else if (strcmp(argv[i], "--states") == 0 && i + 1 < argc) {
+            states = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--press") == 0 && i + 1 < argc) {
             seed = (uint32)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(argv[i], "--dump") == 0 && i + 2 < argc && dump_count < MAX_DUMPS) {
@@ -118,6 +149,10 @@ int main(int argc, char **argv) {
             Look(looks, i);
         if (sound)
             HostSoundFrame();
+        if (states && i % states == states - 1) {
+            states_checked++;
+            states_wrong += !CheckState(argv[2], argv[3], &seed);
+        }
         const RtStats *s = RtFrameStats();
         int now = RtClockFrames();
         instructions += s->instructions;
@@ -140,6 +175,8 @@ int main(int argc, char **argv) {
     int now = RtClockFrames();
     printf("%d frames in %.2f s (%.0f us a frame), %.0f instructions a frame, clock %02d:%02d.%02d\n", frames, seconds,
            seconds * 1e6 / frames, (double)instructions / frames, now / 3600, now / 60 % 60, now % 60);
+    if (states)
+        printf("states: %d checked, %d wrong, %u bytes each\n", states_checked, states_wrong, (unsigned)RtStateSize());
     if (stats)
         fclose(stats);
     if (looks)

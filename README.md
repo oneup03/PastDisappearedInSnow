@@ -141,6 +141,23 @@ with the standard one there; a layout you've changed is left alone.
 To change them, edit `keybinds.ini` (the keyboard's buttons) or `config.ini` (`[KeyMap]` for the
 keys above, `[GamepadMap]` for the pad) beside the program, then restart it.
 
+## Nintendo 3DS
+
+There's a version for the 3DS too, an Old 3DS included, with custom firmware: the whole story, by
+stylus or buttons, with saves and all three languages. It needs the PC version to get your files ready:
+
+```sh
+BsTanteiClubSNESRecomp --export-3ds my-3ds-files    # then copy my-3ds-files/3ds to the SD card
+```
+
+That folder is your own game and recordings, so don't share it. The program itself is in
+[platform/3ds](platform/3ds), with how to play in its [README](platform/3ds/tools/README.txt):
+
+```sh
+export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM
+make -C platform/3ds all cia dist    # devkitPro's 3ds-dev; makerom and bannertool for the CIA
+```
+
 ## Building on Linux
 
 You need Python 3, Rust, CMake, Ninja and a C compiler.
@@ -204,8 +221,8 @@ and `lint` report what's left and what doesn't fit.
 Our own code is MIT. It builds on [snesrecomp](https://github.com/RetroPortingToolKit/snesrecomp)
 and [recomp-ui](https://github.com/mstan/recomp-ui), so see [LICENSE](LICENSE) for which files
 that covers: snesrecomp is PolyForm Noncommercial, which means builds are for noncommercial
-use only. MP3 decoding is [minimp3](https://github.com/lieff/minimp3) (CC0). The 3DS version, still
-being written, keeps its audio as [QOA](https://github.com/phoboslab/qoa) (MIT) and plays it through
+use only. MP3 decoding is [minimp3](https://github.com/lieff/minimp3) (CC0). The 3DS
+version keeps its audio as [QOA](https://github.com/phoboslab/qoa) (MIT) and plays it through
 [OpenDSP](https://github.com/Cellenseres/OpenDSP) (BSD 2-Clause). Japanese text uses the
 public-domain Shinonome font, and Chinese text the
 [Fusion Pixel](https://github.com/TakWolf/fusion-pixel-font) font (SIL Open Font License), both kept in

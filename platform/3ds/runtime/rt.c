@@ -13,6 +13,7 @@
 
 #include "art.h"
 #include "audio.h"
+#include "audio_pack.h"
 #include "bsx_wram.h"
 #include "common_rtl.h"
 #include "cpu_state.h"
@@ -57,7 +58,7 @@ CpuState g_cpu = {.ram = g_ram};
 
 static RtStats g_stats;
 static char g_data_dir[256] = ".";
-static int g_part;
+static int g_part = -1;
 
 /* ---- time --------------------------------------------------------------------- */
 
@@ -237,8 +238,10 @@ static void PpuWrite(uint8 reg, uint8 value) {
  * port 1 means there are no more and runs the program. RUNNING is the game's driver: $FE or $FD
  * asks it for the second bank of sounds, and port 3 says which of the two requests, music (port 0)
  * and effect (port 1), it has taken. */
-static enum { APU_READY, APU_RECEIVING, APU_RUNNING } g_apu;
+enum { APU_READY, APU_RECEIVING, APU_RUNNING };
+static uint8 g_apu;  /* one of those; a state holds it, so it's the same size everywhere */
 static uint8 g_apu_port[4], g_apu_next;
+static bool g_second_bank;
 
 static uint8 ApuRead(int port) {
     if (g_apu == APU_READY && port < 2)
@@ -258,8 +261,10 @@ static void ApuWrite(int port, uint8 value) {
     if (g_apu == APU_RUNNING) {
         if (value == 0xFE || value == 0xFD)
             g_apu = APU_READY;
-        if (value == 0xFD)
-            GameSoundsSecondBank();
+        if (value == 0xFD) {
+            g_second_bank = true;
+            GameSoundsBank(true);
+        }
     } else if (g_apu == APU_RECEIVING && value == g_apu_next) {
         g_apu_next++;
     } else if (g_apu == APU_RECEIVING || value != 0xFE) {
@@ -569,6 +574,8 @@ static void Reset(void) {
     memset(g_dma, 0, sizeof(g_dma));
     memset(g_apu_port, 0, sizeof(g_apu_port));
     g_apu = APU_READY;
+    g_apu_next = 0;
+    g_second_bank = false;
     g_nmitimen = 0;
     g_htime = g_vtime = 0x1FF;
     g_irq = g_nmi_flag = false;
@@ -618,6 +625,7 @@ bool RtLoadPart(const char *part, const char *language, const char **error) {
     }
     g_part = number;
     GameSoundsLoad(part);
+    AudioPackLoad(number);
     RtGameSetLanguage(language);
     TextSetLanguage(language);
     TextOnImageLoaded(number);
@@ -663,6 +671,122 @@ static void ArtBeforeFrame(void) {
         ArtOnFrame();
     }
 }
+
+static uint32 Crc32(uint32 crc, const void *data, size_t size) {
+    static uint32 table[256];
+    if (!table[1]) {
+        for (uint32 i = 0; i < 256; i++) {
+            uint32 r = i;
+            for (int bit = 0; bit < 8; bit++)
+                r = r >> 1 ^ (r & 1 ? 0xEDB88320u : 0);
+            table[i] = r;
+        }
+    }
+    const uint8 *p = (const uint8 *)data;
+    while (size--)
+        crc = crc >> 8 ^ table[(crc ^ *p++) & 0xFF];
+    return crc;
+}
+
+/* ---- states --------------------------------------------------------------------------- */
+
+enum { STATE_FORMAT = 1 };
+
+typedef struct StateHeader {
+    char magic[4];  /* "PVSQ" */
+    uint32 format, size, part;
+} StateHeader;
+
+/* Goes through everything that makes up the machine, and copies it one way or the other. What's
+ * worked out from the rest isn't in it: the memory map, the bands, what the art rules remember. */
+static size_t WalkState(uint8 *state, bool load) {
+    RtCpu *c = &g_rt_cpu;
+    size_t at = sizeof(StateHeader);
+#define KEEP(thing)                                         \
+    do {                                                    \
+        if (state && load)                                  \
+            memcpy(&(thing), state + at, sizeof(thing));    \
+        else if (state)                                     \
+            memcpy(state + at, &(thing), sizeof(thing));    \
+        at += sizeof(thing);                                \
+    } while (0)
+    KEEP(g_ram);
+    KEEP(g_sram);
+    KEEP(g_the_ppu.vram);
+    KEEP(g_the_ppu.cgram);
+    KEEP(g_the_ppu.oam);
+    KEEP(g_the_ppu.regs);
+    KEEP(g_vram_address);
+    KEEP(g_vmain);
+    KEEP(g_scroll_latch);
+    KEEP(g_cgram_latch);
+    KEEP(g_oam_latch);
+    KEEP(g_cgram_index);
+    KEEP(g_oam_index);
+    KEEP(c->a);
+    KEEP(c->x);
+    KEEP(c->y);
+    KEEP(c->s);
+    KEEP(c->d);
+    KEEP(c->pc);
+    KEEP(c->db);
+    KEEP(c->pb);
+    KEEP(c->p);
+    KEEP(c->emulation);
+    KEEP(g_over);
+    KEEP(g_nmitimen);
+    KEEP(g_htime);
+    KEEP(g_vtime);
+    KEEP(g_irq);
+    KEEP(g_nmi_flag);
+    KEEP(g_apu);
+    KEEP(g_apu_port);
+    KEEP(g_apu_next);
+    KEEP(g_second_bank);
+    KEEP(g_dma);
+    KEEP(g_wram_port);
+    KEEP(g_multiply_a);
+    KEEP(g_dividend);
+    KEEP(g_quotient);
+    KEEP(g_product);
+#undef KEEP
+    return at;
+}
+
+size_t RtStateSize(void) { return WalkState(NULL, false); }
+
+void RtSaveState(void *state) {
+    StateHeader header = {{'P', 'V', 'S', 'Q'}, STATE_FORMAT, (uint32)RtStateSize(), (uint32)g_part};
+    memcpy(state, &header, sizeof(header));
+    WalkState((uint8 *)state, false);
+}
+
+int RtStatePart(const void *state, size_t size) {
+    StateHeader header;
+    if (size < sizeof(header))
+        return -1;
+    memcpy(&header, state, sizeof(header));
+    if (memcmp(header.magic, "PVSQ", 4) != 0 || header.format != STATE_FORMAT || header.size != size ||
+        size != RtStateSize() || header.part >= PART_COUNT)
+        return -1;
+    return (int)header.part;
+}
+
+bool RtLoadState(const void *state, size_t size) {
+    if (g_part < 0 || RtStatePart(state, size) != g_part)
+        return false;
+    WalkState((uint8 *)(uintptr_t)state, true);
+    g_vram_changed = g_cgram_changed = true;
+    g_picture_changes = RT_VRAM_CHANGED | RT_PALETTE_CHANGED;
+    TitleCancel();
+    GameSoundsBank(g_second_bank);
+    return true;
+}
+
+int RtPart(void) { return g_part; }
+uint8 *RtSaveMemory(void) { return g_sram; }
+
+/* ---- a frame ---------------------------------------------------------------------------- */
 
 void RtRunFrame(uint16 pad) {
     RtCpu *c = &g_rt_cpu;
@@ -711,22 +835,6 @@ int RtClockFrames(void) {
 }
 
 /* ---- checking ---------------------------------------------------------------------- */
-
-static uint32 Crc32(uint32 crc, const void *data, size_t size) {
-    static uint32 table[256];
-    if (!table[1]) {
-        for (uint32 i = 0; i < 256; i++) {
-            uint32 r = i;
-            for (int bit = 0; bit < 8; bit++)
-                r = r >> 1 ^ (r & 1 ? 0xEDB88320u : 0);
-            table[i] = r;
-        }
-    }
-    const uint8 *p = (const uint8 *)data;
-    while (size--)
-        crc = crc >> 8 ^ table[(crc ^ *p++) & 0xFF];
-    return crc;
-}
 
 uint32 RtStateHash(void) {
     uint32 crc = ~0u;

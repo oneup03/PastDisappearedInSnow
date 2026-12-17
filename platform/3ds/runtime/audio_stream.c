@@ -5,7 +5,8 @@
 #include "desktop/sdl_compat.h"
 
 /* A ring of half a second: src/audio.c keeps a fifth of a second in it, and adds up to 2,048
- * samples at a time. Places only ever go up, and wrap as they're used. */
+ * samples at a time, so it's never full: not even if nothing is taking them, as when there's no
+ * sound hardware. Places only ever go up, and wrap as they're used. */
 enum { RING = 16384, CHANNELS = 2 };
 
 struct SDL_AudioStream {
@@ -14,6 +15,8 @@ struct SDL_AudioStream {
     uint32 cleared;     /* nothing before here is to be heard: the side that puts sets it */
     float gain, ratio;
     float heard_gain;   /* the taking side's */
+    bool paused;
+    int gaps;
 };
 static struct SDL_AudioStream g_stream;
 
@@ -41,7 +44,7 @@ void SDL_SetAudioStreamFrequencyRatio(SDL_AudioStream *s, float ratio) { s->rati
 
 bool SDL_PutAudioStreamData(SDL_AudioStream *s, const void *data, int bytes) {
     const int16 *from = (const int16 *)data;
-    uint32 count = (uint32)bytes / (CHANNELS * sizeof(int16)), room = RING - (s->put - Load(&s->taken));
+    uint32 count = (uint32)bytes / (CHANNELS * sizeof(int16)), room = RING - (s->put - Next(s));
     count = count < room ? count : room;
     for (uint32 done = 0; done < count;) {
         uint32 at = (s->put + done) % RING, run = RING - at < count - done ? RING - at : count - done;
@@ -54,10 +57,16 @@ bool SDL_PutAudioStreamData(SDL_AudioStream *s, const void *data, int bytes) {
 
 void AudioStreamPull(int16 *out, int samples) {
     struct SDL_AudioStream *s = &g_stream;
-    const uint32 next = Next(s), there = Load(&s->put) - next;
+    const uint32 next = Next(s), there = s->paused ? 0 : Load(&s->put) - next;
     const int count = there < (uint32)samples ? (int)there : samples;
+    s->gaps += count > 0 && count < samples;
     const float step = (s->gain - s->heard_gain) / (float)samples;
     float gain = s->heard_gain;
+    if (s->paused) {
+        memset(out, 0, (size_t)samples * CHANNELS * sizeof(int16));
+        s->heard_gain = 0;  /* to come back in gently */
+        return;
+    }
     if (gain == 1.0f && step == 0) {
         for (int done = 0; done < count;) {
             int at = (int)((next + (uint32)done) % RING), run = RING - at < count - done ? RING - at : count - done;
@@ -76,5 +85,8 @@ void AudioStreamPull(int16 *out, int samples) {
     s->heard_gain = s->gain;
     Store(&s->taken, next + (uint32)count);
 }
+
+int AudioStreamGaps(void) { return g_stream.gaps; }
+void AudioStreamPause(bool paused) { g_stream.paused = paused; }
 
 float AudioStreamRatio(void) { return g_stream.ratio > 0 ? g_stream.ratio : 1.0f; }
