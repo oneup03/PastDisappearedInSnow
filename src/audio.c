@@ -135,6 +135,30 @@ static double CleanedUntil(const AudioPart *p, double logical) {
     return until;
 }
 
+/* In a scripted stretch where the broadcast goes on with the loop's own music, under nothing but
+ * the game's sounds ("music =" lines), the loop's clean pass can play on, in step, and the game
+ * makes every sound. The loop, if that's so here, and its pass is ready. */
+static const Loop *MusicGoesOn(const AudioPart *p, double media, double *hold_for) {
+    for (int i = 0; i < p->music_count; i++) {
+        const Kept *m = &p->music[i];
+        if (media < m->from && m->from - media < *hold_for)
+            *hold_for = m->from - media;
+        if (media < m->from || media >= m->to)
+            continue;
+        const Loop *loop = LoopAt(p, media);
+        const double left = m->to - media;
+        if (!loop)
+            return NULL;
+        if (LoopReady(loop)) {
+            *hold_for = left;
+            return loop;
+        }
+        *hold_for = left < kRecheckSeconds ? left : kRecheckSeconds;
+        return NULL;
+    }
+    return NULL;
+}
+
 /* The recording as it is from a logical time, or its filtered render where there's one ready.
  * Holds no longer than either lasts. A stretch still being rendered is looked at again soon. */
 static double Recorded(const AudioPart *p, double logical, double *hold_for) {
@@ -178,11 +202,14 @@ static double PhysicalMedia(const AudioPart *p, double logical, const Loop *hold
     g_rendered = NULL;
     g_filtered = NULL;
     /* A scripted stretch plays the recording as broadcast, voices and the game's own sounds and
-     * all: the original player could do nothing there. A turn change decides again. */
-    if (g_scripted && !holding)
+     * all, as the original player could do nothing there, or the loop it goes on with. A turn
+     * change decides again. */
+    const bool goes_on = g_scripted && !holding && MusicGoesOn(p, logical + half_sample, hold_for);
+    const double most = *hold_for;
+    if (g_scripted && !holding && !goes_on)
         return Recorded(p, logical, hold_for);
-    const double cleaned_until = holding ? -1 : CleanedUntil(p, logical + half_sample);
-    for (int i = 0; i < p->kept_count && !holding && cleaned_until < 0; i++) {
+    const double cleaned_until = holding || goes_on ? -1 : CleanedUntil(p, logical + half_sample);
+    for (int i = 0; i < p->kept_count && !holding && !goes_on && cleaned_until < 0; i++) {
         if (logical + half_sample >= p->kept[i].from && logical + half_sample < p->kept[i].to) {
             *hold_for = p->kept[i].to - logical;
             return Recorded(p, logical, hold_for);
@@ -226,7 +253,9 @@ static double PhysicalMedia(const AudioPart *p, double logical, const Loop *hold
     }
     if (scene_music && logical < loop->start && loop->start - logical < *hold_for)
         *hold_for = loop->start - logical;
-    for (int i = 0; i < p->kept_count && !holding; i++) {
+    if (goes_on && most < *hold_for)
+        *hold_for = most;
+    for (int i = 0; i < p->kept_count && !holding && !goes_on; i++) {
         if (p->kept[i].from > logical + half_sample && p->kept[i].from - logical < *hold_for)
             *hold_for = p->kept[i].from - logical;
     }
@@ -747,6 +776,9 @@ static bool CleanedAt(const AudioPart *p, double media) {
 static bool StillRecorded(const uint8 *ram, const char *name) {
     const AudioPart *p = &g_parts[g_current_part];
     const CleanSounds *set = &g_sounds[g_current_part];
+    double unused = 1e9;
+    if (MusicGoesOn(p, CurrentMedia(ram), &unused))
+        return false;
     if (!CleanedAt(p, CurrentMedia(ram)))
         return true;
     if (p->cue_count && (CleanWideOf(set, name) || CleanTrackedOf(set, name)))

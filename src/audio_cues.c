@@ -339,6 +339,8 @@ bool CuesRead(int part, AudioPart *p) {
             loop->takes[loop->take_count++] = (Take){n[0], n[1], n[2], PartOfKey(key), {gain[0], gain[1]}};
         } else if ((at = After(line, "keep = ")) && ReadNumbers(at, n, 2, NULL) == 2 && p->kept_count < MAX_KEPT) {
             p->kept[p->kept_count++] = (Kept){n[0], n[1]};
+        } else if ((at = After(line, "music = ")) && ReadNumbers(at, n, 2, NULL) == 2 && p->music_count < MAX_KEPT) {
+            p->music[p->music_count++] = (Kept){n[0], n[1]};
         } else if ((at = After(line, "filter = ")) && ReadNumbers(at, n, 2, NULL) == 2 && n[1] > n[0]) {
             AddFiltered(p, n[0], n[1], false);
         } else if ((at = After(line, "scripted = ")) && ReadNumbers(at, n, 2, NULL) == 2 && n[1] > n[0]) {

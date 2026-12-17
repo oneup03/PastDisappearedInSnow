@@ -92,6 +92,8 @@ typedef struct AudioPart {
     int kept_count;
     Filtered filtered[MAX_FILTERED];  /* in the cue file's order: time order, then any written by hand */
     int filtered_count;
+    Kept music[MAX_KEPT];  /* scripted stretches with only a loop's own music and the game's sounds on them */
+    int music_count;
     double stop_at;   /* from here on the recording has nothing the game should play */
     double live_from; /* from here on it has none of the game's own sounds in it */
     CleanCue *cues;   /* "typed =" and "sounded =": sounds at known moments, in recording seconds: the game's own in

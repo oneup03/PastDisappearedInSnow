@@ -54,6 +54,7 @@ JOIN_SEARCH_SAMPLES = 800
 JOIN_WINDOW_SECONDS = 0.5
 
 SLICE_SECONDS = 0.01
+SHORTEST_KEEP = 0.25             # seconds of the recording worth keeping over a loop
 EFFECT_MARGIN = 0.025              # MP3 smears a sound by about a granule each way
 RISE_WINDOW_SECONDS = 0.008
 RISE_BANDS = 12
@@ -937,7 +938,8 @@ def cue_lines(result, scene_start, end, period, starts, also, sources):
         for start, stop in runs_of(row):
             media_from = sources.locate(int(repeat.position(np.array([start * hop]))[0]))[1] / rate
             media_to = sources.locate(int(repeat.position(np.array([stop * hop]))[0]))[1] / rate
-            if media_to > first / rate and media_from < end:
+            # (nothing this short is a voice: it's one of the player's own sounds)
+            if media_to - media_from >= SHORTEST_KEEP and media_to > first / rate and media_from < end:
                 lines.append(f"keep = {media_from:.4f} {media_to:.4f}\n")
     return lines
 

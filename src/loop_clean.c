@@ -1249,6 +1249,9 @@ static const double kRunPad = 0.004;
  * kRunEdge either side of each, no pitch stays above the most it reaches in the gaps, kRunClear
  * clear of the hit so that the click isn't in what it's measured against. */
 static const double kRunEdge = 0.006, kRunClear = 0.004;
+/* A character is a tick as well, right up from here between the pitches listed for it. Where there's
+ * only music, a hit that's known to be there is held to the gaps all the way up, all the way through. */
+static const double kRunTickHz = 2000;
 static const double kRunTail = 0.008;                       /* how far past its ends a hit shows, through the window */
 static const float kRunLevel = 1;                           /* dB: a hit's score is level across its middle to within this */
 /* How far out a hit's main pitch stands, another of its pitches with it, the main pitch alone, and a
@@ -1564,8 +1567,9 @@ static bool RunsPiece(const CleanPlan *plan, const float *x, long count, int rat
         const int edge = RoundHalfEven(kRunEdge * per_second), clear = RoundHalfEven(kRunClear * per_second);
         for (int b = 1; b < bins; b++) {
             const float most = powf(10.0f, fmaxf(RunGapMost(&r, t, b, -1, after, clear), RunGapMost(&r, t, b, 1, after, clear)) / 20);
-            for (int side = -1; side <= (text ? 1 : -1); side += 2) {
-                for (long u = t + side * to_edge - edge; u <= t + side * to_edge + edge; u++) {
+            const bool tick = hits[i].known && plan->runs_lower && !plan->runs_seeded && b >= kRunTickHz * n / rate;
+            for (int side = -1; side <= (text && !tick ? 1 : -1); side += 2) {
+                for (long u = t + side * to_edge - edge; u <= (tick ? t + to_edge : t + side * to_edge) + edge; u++) {
                     if (u < 0 || u >= frames)
                         continue;
                     const float now = powf(10.0f, level[u * bins + b] / 20);

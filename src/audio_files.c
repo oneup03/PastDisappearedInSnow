@@ -10,7 +10,7 @@
 
 #include "audio_parts.h"
 
-enum { RENDER_VERSION = 10 };
+enum { RENDER_VERSION = 11 };
 
 static const double kFilteredMargin = 2.0;   /* of the recording either side, for the filter to judge by */
 static const double kFilteredEdge = 0.02;    /* to cross from the recording as it is, and back */
