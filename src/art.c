@@ -258,10 +258,9 @@ static void PutColour(int layer, int x, int y, int colour) {
     PutPixel(layer, x, y, NearestValue(spot.planes, spot.planes == 8 ? 0 : spot.palette << spot.planes, colour));
 }
 
-/* Colours as seen, a row at a time and each tile looked up once: the title card is thousands of
- * pixels, drawn again at each step of its fade. See-through pixels (colour number 0) are kept
- * apart from real colours; LEAVE is for pixels that a write isn't to touch. */
-enum { SEE_THROUGH = 0xFFFF, LEAVE = 0xFFFE };
+/* Colours as seen, a row at a time and each tile looked up once, as the title card is thousands of
+ * pixels. See-through pixels (colour number 0) are kept apart from real colours. */
+enum { SEE_THROUGH = 0xFFFF };
 
 static void ReadRow(int layer, int x, int y, int w, uint16 *seen) {
     for (int i = 0; i < w;) {
@@ -287,8 +286,6 @@ static void WriteRow(int layer, int x, int y, int w, const uint16 *seen) {
         const int base = s.planes == 8 ? 0 : s.palette << s.planes;
         uint32 clear = 0, set[4] = {0};
         for (int px = s.px; px >= 0 && px < TILE_PIXELS && i < w; px += s.step, i++) {
-            if (seen[i] == LEAVE)
-                continue;
             uint32 value = seen[i] == SEE_THROUGH ? 0 : (uint32)NearestValue(s.planes, base, seen[i]);
             clear |= 0x0101u << (7 - px);
             for (int pair = 0; pair < s.planes / 2; pair++, value >>= 2)
@@ -309,6 +306,29 @@ static bool TileIsBlank(uint32 base, int words) {
     return true;
 }
 
+/* Of the palettes the rectangle's tiles use, the one that shows paper and ink best. */
+static int BestPalette(const Rule *rule, const Drawn *drawn) {
+    const int layer = rule->layer, bpp = LayerBpp(layer);
+    int best_palette = 0, best_miss = 1 << 30;
+    unsigned seen = 0;
+    for (int j = 0; j < rule->h && bpp < 8; j += 4) {
+        for (int i = 0; i < rule->w; i += 4) {
+            int palette = SpotAt(layer, rule->x + i, rule->y + j).palette;
+            if (seen >> palette & 1)
+                continue;
+            seen |= 1u << palette;
+            int base = palette << bpp, count = 1 << bpp;
+            int miss = PaletteMiss(base, count, drawn->paper) + PaletteMiss(base, count, drawn->ink);
+            if (miss < best_miss) {
+                best_miss = miss;
+                best_palette = palette;
+            }
+        }
+    }
+    return best_palette;
+}
+
+/* Gives each tile of the rectangle a free one of its own, with nothing drawn in it yet. */
 static bool MakeTilesPrivate(const Rule *rule, Drawn *drawn) {
     enum { TILE_COUNT = 1024, MAP_SCREEN_WORDS = 0x400, TILE_BANK_WORDS = 0x1000 };
     const int layer = rule->layer, bpp = LayerBpp(layer), tile_words = bpp * 4;
@@ -359,29 +379,22 @@ static bool MakeTilesPrivate(const Rule *rule, Drawn *drawn) {
     }
     for (int t = 0; t < TILE_COUNT; t++)
         taken[t] |= g_banned[t];
-    /* Of the palettes the rectangle's tiles use, the one that shows paper and ink best. */
-    int best_palette = 0, best_miss = 1 << 30;
-    if (bpp < 8) {
-        for (int j = 0; j < rule->h; j += 4) {
-            for (int i = 0; i < rule->w; i += 4) {
-                int palette = SpotAt(layer, rule->x + i, rule->y + j).palette;
-                int base = palette << bpp, count = 1 << bpp;
-                int miss = PaletteMiss(base, count, drawn->paper) + PaletteMiss(base, count, drawn->ink);
-                if (miss < best_miss) {
-                    best_miss = miss;
-                    best_palette = palette;
-                }
-            }
-        }
-    }
+    const int hs = g_ppu->hScroll[layer], vs = g_ppu->vScroll[layer];
+    const int first_tx = (rule->x + hs) >> 3, last_tx = (rule->x + rule->w - 1 + hs) >> 3;
+    const int first_ty = (rule->y + vs) >> 3, last_ty = (rule->y + rule->h - 1 + vs) >> 3;
+    int spare = 0;
+    for (int t = 0; t < TILE_COUNT; t++)
+        spare += !taken[t];
+    if (spare < (last_tx - first_tx + 1) * (last_ty - first_ty + 1))
+        return false;
+    const int best_palette = BestPalette(rule, drawn);
     drawn->cells = 0;
     int next;
     /* Where each pass below has got to: a tile it has turned down stays so. */
     int from[2] = {TILE_COUNT - 1, TILE_COUNT - 1};
     /* Walk the layer's own tile grid: a scrolled layer's tiles don't line up with the screen's. */
-    const int hs = g_ppu->hScroll[layer], vs = g_ppu->vScroll[layer];
-    for (int ty = (rule->y + vs) >> 3; ty <= (rule->y + rule->h - 1 + vs) >> 3; ty++) {
-        for (int tx = (rule->x + hs) >> 3; tx <= (rule->x + rule->w - 1 + hs) >> 3; tx++) {
+    for (int ty = first_ty; ty <= last_ty; ty++) {
+        for (int tx = first_tx; tx <= last_tx; tx++) {
             const int sx = tx * 8 - hs, sy = ty * 8 - vs;  /* the tile's corner on screen */
             /* An empty tile first: one with old picture in it may be about to be used again. */
             next = -1;
@@ -404,10 +417,6 @@ static bool MakeTilesPrivate(const Rule *rule, Drawn *drawn) {
             if (by >= 256)
                 map += sc & 1 ? 0x800 : 0x400;
             uint16 *entry = &g_ppu->vram[(map + (by >> 3 & 31) * 32 + (bx >> 3 & 31)) & 0x7FFF];
-            /* Keep its picture: the rectangle's edges may cut through this tile. */
-            uint16 pixels[8][8];
-            for (int j = 0; j < 8; j++)
-                ReadRow(layer, sx, sy + j, 8, pixels[j]);
             int keep = *entry & 0x3C00;
             bool inside = sx >= rule->x && sy >= rule->y && sx + 8 <= rule->x + rule->w && sy + 8 <= rule->y + rule->h;
             if (inside && bpp < 8)
@@ -418,8 +427,6 @@ static bool MakeTilesPrivate(const Rule *rule, Drawn *drawn) {
                 drawn->tile[drawn->cells] = (uint16)next;
                 drawn->cells++;
             }
-            for (int j = 0; j < 8; j++)
-                WriteRow(layer, sx, sy + j, 8, pixels[j]);
         }
     }
     return true;
@@ -448,7 +455,7 @@ static void Remember(const Rule *rule, Drawn *drawn) {
 /* The logo's main colours, which pick the palette for the tiles it covers. */
 enum { LOGO_PAPER = 31 << 10 | 25 << 5 | 18, LOGO_INK = 31 << 10 | 31 << 5 | 31 };
 
-enum { CARD_W = 256, CARD_H = 224 };
+enum { CARD_W = 256, CARD_H = 224, NO_CARD = 0xFFFE /* a pixel with nothing of the card in it */ };
 
 /* The title card: the English logo and the line under it, as the title screen draws them, in the
  * game's colours. Drawn once for each text, as it's slow: while it fades in, only the palette it's
@@ -478,7 +485,7 @@ static const uint16 *LogoCard(const char *rule_text, int *top, int *bottom) {
     last_row = -1;
     for (int i = 0; i < CARD_W * CARD_H; i++) {
         const uint8_t *p = &field[i * 4];
-        card[i] = LEAVE;
+        card[i] = NO_CARD;
         if (p[3]) {
             card[i] = (uint16)(p[2] >> 3 | (p[1] >> 3) << 5 | (p[0] >> 3) << 10);
             first_row = i / CARD_W < first_row ? i / CARD_W : first_row;
@@ -491,26 +498,121 @@ static const uint16 *LogoCard(const char *rule_text, int *top, int *bottom) {
     return card;
 }
 
-/* Clear the Japanese to see-through, then the card over it, in the nearest colours the tiles have. */
-static void DrawLogoRule(const Rule *rule) {
-    uint16 row[CARD_W];
-    for (int i = 0; i < CARD_W; i++)
-        row[i] = SEE_THROUGH;
-    for (int j = 0; j < rule->h; j++)
-        WriteRow(rule->layer, rule->x, rule->y + j, rule->w, row);
+/* The card as its tiles will have it: what was there before around the rectangle's edges, and
+ * see-through where the Japanese was, with the card over that. Its colours are numbered, so that as it fades
+ * in, only they have to be matched to the palette again. One rule has it at a time. */
+enum { CARD_COLOURS = 256, CARD_HASH = 4096 };
+static struct {
+    const Drawn *of;
+    int colours;
+    uint16 colour[CARD_COLOURS];       /* 0 is see-through */
+    uint8 value[8][CARD_COLOURS];      /* as last matched, in each palette */
+    uint8 pixels[MAX_CELLS * TILE_PIXELS * TILE_PIXELS];
+} g_card;
+
+static bool ComposeCard(const Rule *rule, const Drawn *drawn) {
+    static struct {
+        uint16 colour;
+        uint8 number;
+        bool used;
+    } numbers[CARD_HASH];
     int top, bottom;
     const uint16 *card = LogoCard(rule->text, &top, &bottom);
-    if (!card || bottom < 0)
-        return;
+    g_card.of = NULL;
+    if (!card || drawn->ow * drawn->oh > (int)sizeof(g_card.pixels))
+        return false;
+    memset(numbers, 0, sizeof(numbers));
+    g_card.colours = 1;
+    g_card.colour[0] = SEE_THROUGH;
     /* Centred on the rectangle, and cut off at its edges. */
     const int dx = rule->x + rule->w / 2 - CARD_W / 2;
     const int dy = rule->y + (rule->h - (bottom - top + 1)) / 2 - top;
-    const int left = dx > rule->x ? dx : rule->x;
-    const int right = dx + CARD_W < rule->x + rule->w ? dx + CARD_W : rule->x + rule->w;
-    for (int y = top; y <= bottom; y++) {
-        if (y + dy >= rule->y && y + dy < rule->y + rule->h)
-            WriteRow(rule->layer, left, y + dy, right - left, card + y * CARD_W + left - dx);
+    for (int j = 0; j < drawn->oh; j++) {
+        for (int i = 0; i < drawn->ow; i++) {
+            const int x = drawn->ox + i, y = drawn->oy + j, cx = x - dx, cy = y - dy;
+            uint16 colour = drawn->before[j * drawn->ow + i];
+            if (x >= rule->x && y >= rule->y && x < rule->x + rule->w && y < rule->y + rule->h) {
+                colour = SEE_THROUGH;
+                if (cx >= 0 && cx < CARD_W && cy >= top && cy <= bottom && card[cy * CARD_W + cx] != NO_CARD)
+                    colour = card[cy * CARD_W + cx];
+            }
+            int number = 0;
+            if (colour != SEE_THROUGH) {
+                uint32 at = (colour * 2654435761u) >> 20;
+                while (numbers[at].used && numbers[at].colour != colour)
+                    at = (at + 1) % CARD_HASH;
+                if (!numbers[at].used) {
+                    int same = 1;
+                    if (g_card.colours < CARD_COLOURS) {
+                        same = g_card.colours++;
+                        g_card.colour[same] = colour;
+                    } else {  /* too many: the nearest of those there are */
+                        for (int n = 2; n < CARD_COLOURS; n++)
+                            same = Distance(g_card.colour[n], colour) < Distance(g_card.colour[same], colour) ? n : same;
+                    }
+                    numbers[at].used = true;
+                    numbers[at].colour = colour;
+                    numbers[at].number = (uint8)same;
+                }
+                number = numbers[at].number;
+            }
+            g_card.pixels[j * drawn->ow + i] = (uint8)number;
+        }
     }
+    g_card.of = drawn;
+    return true;
+}
+
+/* Matches the card's colours to the palettes and draws the tiles where that changed, or all of
+ * them. Whether it drew any. */
+static bool PaintCard(const Rule *rule, Drawn *drawn, bool all) {
+    const int planes = LayerBpp(rule->layer), across = drawn->ow / TILE_PIXELS;
+    bool matched[8] = {false}, changed[8] = {false}, any = false;
+    for (int c = 0; c < drawn->cells; c++) {
+        const int palette = planes == 8 ? 0 : g_ppu->vram[drawn->entry_at[c]] >> 10 & 7;
+        uint8 *value = g_card.value[palette];
+        if (!matched[palette]) {
+            matched[palette] = true;
+            changed[palette] = all;
+            for (int n = 1; n < g_card.colours; n++) {
+                uint8 now = (uint8)NearestValue(planes, palette << planes & 255, g_card.colour[n]);
+                changed[palette] |= now != value[n];
+                value[n] = now;
+            }
+        }
+        if (!changed[palette])
+            continue;
+        any = true;
+        const uint8 *from = g_card.pixels + (c / across * drawn->ow + c % across) * TILE_PIXELS;
+        const uint32 base = TileBase(rule->layer, drawn->tile[c]);
+        for (int y = 0; y < TILE_PIXELS; y++, from += drawn->ow) {
+            uint32 words[4] = {0};
+            for (int x = 0; x < TILE_PIXELS; x++) {
+                uint32 v = value[from[x]];
+                for (int pair = 0; pair < planes / 2; pair++, v >>= 2)
+                    words[pair] = words[pair] << 1 | (v & 1) | (v & 2) << 7;
+            }
+            for (int pair = 0; pair < planes / 2; pair++) {
+                const int at = y + pair * WORDS_PER_PLANE_PAIR;
+                g_ppu->vram[(base + (uint32)at) & 0x7FFF] = drawn->words[c][at] = (uint16)words[pair];
+            }
+        }
+    }
+    return any;
+}
+
+/* A step of the card's fade: its tiles are still its own, and only the palettes have changed.
+ * False if it needs drawing from the start. */
+static bool RepaintCard(const Rule *rule, Drawn *drawn) {
+    if (g_card.of != drawn)
+        return false;
+    const int best = BestPalette(rule, drawn), middle = SpotAt(rule->layer, rule->x + rule->w / 2, rule->y + rule->h / 2).palette;
+    if (LayerBpp(rule->layer) < 8 && best != middle)
+        return false;
+    memset(g_nearest, 0, sizeof(g_nearest));
+    if (PaintCard(rule, drawn, false))
+        ForgetLooks();
+    return true;
 }
 
 /* The rule's cells on screen, whole tiles of its layer. */
@@ -528,16 +630,19 @@ static void DrawRule(const Rule *rule, Drawn *drawn, bool first) {
     memset(g_nearest, 0, sizeof(g_nearest));
     ForgetLooks();
     if (first) {
-        SignColours(rule, &drawn->paper, &drawn->ink);
-        if (getenv("PVS_TRACE_ART"))
-            fprintf(stderr, "[art] draw '%s' paper %04x ink %04x\n", rule->text, drawn->paper, drawn->ink);
         if (rule->logo) {
             drawn->paper = LOGO_PAPER;
             drawn->ink = LOGO_INK;
+        } else {
+            SignColours(rule, &drawn->paper, &drawn->ink);
         }
+        if (getenv("PVS_TRACE_ART"))
+            fprintf(stderr, "[art] draw '%s' paper %04x ink %04x\n", rule->text, drawn->paper, drawn->ink);
         if (drawn->paper == drawn->ink || !drawn->paper && !drawn->ink)
             return;
         SetCellArea(rule, drawn);
+        if (g_card.of == drawn)
+            g_card.of = NULL;
         free(drawn->before);
         drawn->before = malloc((size_t)(drawn->ow * drawn->oh) * sizeof(uint16));
         if (!drawn->before)
@@ -552,10 +657,14 @@ static void DrawRule(const Rule *rule, Drawn *drawn, bool first) {
         drawn->active = false;
         return;
     }
+    if (rule->logo && (g_card.of == drawn || ComposeCard(rule, drawn))) {
+        PaintCard(rule, drawn, true);
+        drawn->active = true;
+        return;
+    }
     for (int j = 0; j < drawn->oh; j++)
         WriteRow(layer, drawn->ox, drawn->oy + j, drawn->ow, drawn->before + j * drawn->ow);
-    if (rule->logo) {
-        DrawLogoRule(rule);
+    if (rule->logo) {  /* no memory for the card */
         Remember(rule, drawn);
         return;
     }
@@ -606,6 +715,7 @@ void ArtLoad(const char *language, int part) {
     memset(g_steady, 0, sizeof(g_steady));
     memset(g_banned, 0, sizeof(g_banned));
     ForgetLooks();
+    g_card.of = NULL;
     for (int i = 0; i < MAX_RULES; i++)
         g_drawn[i].active = false;
     char leaf[128], path[1024];
@@ -755,7 +865,8 @@ void ArtOnFrame(void) {
                 drawn->active = false;
             } else if (steady && (!intact || rule->logo && drawn->palettes != g_palettes[i])) {
                 /* A logo's colours are picked from its palette, which may still be fading in. */
-                DrawRule(rule, drawn, false);
+                if (!intact || !RepaintCard(rule, drawn))
+                    DrawRule(rule, drawn, false);
                 drawn->palettes = g_palettes[i];
             }
             continue;
