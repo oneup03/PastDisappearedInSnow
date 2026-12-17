@@ -1,4 +1,7 @@
 ; The picture's rectangles (picture.h), and the finished picture on a screen.
+;
+; Every component of every output has to be written, and only once, used or not: a console's GPU
+; stops for good at one that isn't, though emulators don't mind (tests/check_shader.py).
 .fvec projection[4]
 .constf k(0.00390625, 1.0, 0.0625, 0.0)   ; 1/256, 1, 1/16
 
@@ -24,10 +27,10 @@
 
     ; Texture memory starts at the top left, which is v = 1.
     mul r2, k.xxxx, intex
-    mov outtc0.x, r2.x
-    add outtc0.y, k.yyyy, -r2.yyyy
-    mov outtc1.x, r2.z
-    add outtc1.y, k.yyyy, -r2.wwww
+    add r4, k.yyyy, -r2
+    mov r4.xz, r2
+    mov outtc0, r4.xyyy
+    mov outtc1, r4.zwww
 
     ; 1/255 = 1/256 * (1 + 1/256), near enough for 8 bits
     mul r3, k.xxxx, inclr

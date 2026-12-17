@@ -5,6 +5,7 @@
 #   make cia        build/PastVanishedSnow.cia (makerom, bannertool)
 #   make dist       build/PastVanishedSnow-3ds.zip, the SD card's layout
 #   make check      build/PastVanishedSnow-check.3dsx: compares the GPU's pictures with the CPU's
+#   make steps      build/PastVanishedSnow-steps.3dsx: finds what a console's GPU won't do
 #
 # The program holds no game data: it reads the player's own images/*.sfc from
 # sdmc:/3ds/PastVanishedSnow/. Everything made goes under build/.
@@ -63,12 +64,13 @@ LIBS    := $(OPENDSP) -L$(CTRULIB)/lib -lcitro3d -lctru -lm
 # The app's own files are held to -Wextra too.
 $(patsubst %.c,$(OBJDIR)/%.o,$(APP_C) $(LOCAL_C)): CFLAGS += -Wextra -Wno-missing-field-initializers
 
-.PHONY: all cia dist check clean
+.PHONY: all cia dist check steps clean
 all: $(OUT)/$(TARGET).3dsx
 
 $(OBJDIR)/picture_shbin.o: source/picture.v.pica
 	@mkdir -p $(dir $@)
 	$(PICASSO) -o $(OBJDIR)/picture.shbin $<
+	python3 tests/check_shader.py $(OBJDIR)/picture.shbin
 	$(BIN2S) -H $(OBJDIR)/picture_shbin.h $(OBJDIR)/picture.shbin | $(CC) -x assembler-with-cpp $(ARCH) -c - -o $@
 $(OBJDIR)/source/video.o: $(OBJDIR)/picture_shbin.o
 # Whenever anything else is, so that the time it was built, in log.txt, is right.
@@ -93,6 +95,19 @@ check: $(OUT)/$(TARGET)-check.3dsx
 $(OUT)/$(TARGET)-check.3dsx: $(CHECK_OBJS) $(OPENDSP)
 	$(CC) $(LDFLAGS) $(CHECK_OBJS) $(LIBS) -o $(OBJDIR)/check.elf
 	$(_3DSXTOOL) $(OBJDIR)/check.elf $@
+
+# (it has source/video.c in it)
+STEPS_OBJS := $(filter-out $(OBJDIR)/source/video.o,$(SHARED)) $(OBJDIR)/gpu_steps_shbin.o $(OBJDIR)/tests/gpu_steps.o
+$(OBJDIR)/gpu_steps_shbin.o: tests/gpu_steps.v.pica
+	@mkdir -p $(dir $@)
+	$(PICASSO) -o $(OBJDIR)/gpu_steps.shbin $<
+	python3 tests/check_shader.py $(OBJDIR)/gpu_steps.shbin
+	$(BIN2S) -H $(OBJDIR)/gpu_steps_shbin.h $(OBJDIR)/gpu_steps.shbin | $(CC) -x assembler-with-cpp $(ARCH) -c - -o $@
+$(OBJDIR)/tests/gpu_steps.o: source/video.c $(OBJDIR)/gpu_steps_shbin.o $(OBJDIR)/picture_shbin.o
+steps: $(OUT)/$(TARGET)-steps.3dsx
+$(OUT)/$(TARGET)-steps.3dsx: $(STEPS_OBJS) $(OPENDSP)
+	$(CC) $(LDFLAGS) $(STEPS_OBJS) $(LIBS) -o $(OBJDIR)/steps.elf
+	$(_3DSXTOOL) $(OBJDIR)/steps.elf $@
 
 $(OBJDIR)/$(TARGET).smdh: cia/icon.png Makefile
 	@mkdir -p $(dir $@)
