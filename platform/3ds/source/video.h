@@ -23,6 +23,9 @@ void VideoCanvasChanged(VideoScreen screen);
  * since the last time. Waits for the GPU to finish the one before. */
 void VideoShow(VideoScreen picture, VideoSize size, bool new_picture);
 
+/* Whether the GPU finishes what it's been given, within a couple of seconds. VideoShow would wait for ever. */
+bool VideoAnswers(void);
+
 /* Where that puts the picture. */
 VideoRect VideoPictureRect(VideoScreen screen, VideoSize size);
 

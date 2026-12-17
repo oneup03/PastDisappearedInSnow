@@ -101,11 +101,12 @@ bool VideoInit(void) {
     memset(g_cpu_pixels, 0, TARGET_SIZE * TARGET_SIZE * 4);
 
     g_target = C3D_RenderTargetCreateFromTex(&g_target_texture, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH24_STENCIL8);
-    g_screens[VIDEO_TOP] = C3D_RenderTargetCreate(SCREEN_HEIGHT, TOP_WIDTH, GPU_RB_RGB8, NO_DEPTH);
-    g_screens[VIDEO_BOTTOM] = C3D_RenderTargetCreate(SCREEN_HEIGHT, BOTTOM_WIDTH, GPU_RB_RGB8, NO_DEPTH);
+    /* (RGB8 would do, but the GPU can't draw in 24 bits: a console stops there, though emulators don't) */
+    g_screens[VIDEO_TOP] = C3D_RenderTargetCreate(SCREEN_HEIGHT, TOP_WIDTH, GPU_RB_RGBA8, NO_DEPTH);
+    g_screens[VIDEO_BOTTOM] = C3D_RenderTargetCreate(SCREEN_HEIGHT, BOTTOM_WIDTH, GPU_RB_RGBA8, NO_DEPTH);
     if (!g_target || !g_screens[VIDEO_TOP] || !g_screens[VIDEO_BOTTOM])
         return false;
-    const u32 transfer = GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8);
+    const u32 transfer = GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8);
     C3D_RenderTargetSetOutput(g_screens[VIDEO_TOP], GFX_TOP, GFX_LEFT, transfer);
     C3D_RenderTargetSetOutput(g_screens[VIDEO_BOTTOM], GFX_BOTTOM, GFX_LEFT, transfer);
     Mtx_Ortho(&g_to_picture, 0, TARGET_SIZE, TARGET_SIZE, 0, 0, 1, true);
@@ -212,7 +213,7 @@ static void DrawTexture(int rect, C3D_Tex *texture, VideoRect at, int from_width
 
 static void DrawScreen(VideoScreen screen, C3D_Tex *picture, VideoSize size) {
     const Canvas *canvas = &g_canvases[screen];
-    C3D_RenderTargetClear(g_screens[screen], C3D_CLEAR_COLOR, 0, 0);  /* 24 bits, with no alpha */
+    C3D_RenderTargetClear(g_screens[screen], C3D_CLEAR_COLOR, 0x000000FF, 0);
     C3D_FrameDrawOn(g_screens[screen]);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_projection, &g_to_screen[screen]);
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
@@ -287,6 +288,18 @@ void VideoShow(VideoScreen screen, VideoSize size, bool new_picture) {
             DrawScreen((VideoScreen)i, (int)screen != i ? NULL : g_on_cpu ? &g_cpu_texture : &g_target_texture, size);
     }
     C3D_FrameEnd(0);
+}
+
+bool VideoAnswers(void) {
+    enum { VBLANKS = 120 };
+    for (int i = 0; i < VBLANKS; i++) {
+        if (C3D_FrameBegin(C3D_FRAME_NONBLOCK)) {
+            C3D_FrameEnd(0);
+            return true;
+        }
+        gspWaitForVBlank();
+    }
+    return false;
 }
 
 void VideoReadPicture(uint32 *pixels) {

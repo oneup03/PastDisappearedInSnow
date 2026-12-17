@@ -42,6 +42,22 @@ static UiButton g_pressed;
 
 /* ---- log.txt -------------------------------------------------------------------------------- */
 
+/* How starting went, written a step at a time so that the last line says where it stopped. */
+static char g_steps[1024];
+
+static void LogStep(const char *what) {
+    const size_t length = strlen(g_steps);
+    snprintf(g_steps + length, sizeof(g_steps) - length, "%6lu ms  %s\n",
+             (unsigned long)(svcGetSystemTick() * 1000 / SYSCLOCK_ARM11 % 1000000), what);
+    FILE *f = fopen(DATA_DIR "/log.txt", length ? "a" : "w");
+    if (!f)
+        return;
+    if (!length)
+        fprintf(f, "Built %s\n", __DATE__ " " __TIME__);
+    fputs(g_steps + length, f);
+    fclose(f);
+}
+
 /* How it has gone, written as the player leaves: for working out what a console made of it. */
 static struct {
     int frames, late;        /* late: over a refresh's 16.7 ms */
@@ -78,9 +94,9 @@ static void LogWrite(void) {
     FILE *f = g_log.frames ? fopen(DATA_DIR "/log.txt", "w") : NULL;
     if (!f)
         return;
-    fprintf(f, "Built %s\n%s\nSmallest linear memory left %lu KB\n%d pictures, %.2f ms on average, %d over 16.7 ms\n"
+    fprintf(f, "Built %s\n%s%s\nSmallest linear memory left %lu KB\n%d pictures, %.2f ms on average, %d over 16.7 ms\n"
                "Slowest %.1f ms, part %d at %02d:%02d\nGaps in the sound: %d\n",
-            __DATE__ " " __TIME__, g_log.machine, (unsigned long)(linearSpaceFree() / 1024), g_log.frames,
+            __DATE__ " " __TIME__, g_steps, g_log.machine, (unsigned long)(linearSpaceFree() / 1024), g_log.frames,
             g_log.total / g_log.frames, g_log.late, g_log.worst, g_log.worst_part + 1, g_log.worst_clock / 60 % 60,
             g_log.worst_clock % 60, AudioStreamGaps());
     fclose(f);
@@ -404,25 +420,49 @@ static void FindParts(void) {
     }
 }
 
+/* When there's no drawing anything: libctru's own text, which the CPU writes to the screen. */
+static int CannotDraw(const char *why) {
+    LogStep(why);
+    consoleInit(GFX_BOTTOM, NULL);
+    printf("\n Past Vanished Snow can't start:\n\n %s.\n\n"
+           " There's a log.txt on the SD card, in\n 3ds/PastVanishedSnow.\n\n Press START to leave.\n", why);
+    while (aptMainLoop()) {
+        hidScanInput();
+        if (hidKeysDown() & KEY_START)
+            break;
+        gspWaitForVBlank();
+    }
+    gfxExit();
+    return 1;
+}
+
 int main(void) {
     aptHookCookie hook;
     gfxInitDefault();
     consoleDebugInit(debugDevice_SVC);
+    LogStep("starting");
     RtSetDataDir(DATA_DIR);
-    if (!VideoInit()) {
-        gfxExit();
-        return 1;
-    }
+    if (!VideoInit())
+        return CannotDraw("There isn't enough memory for the picture");
+    LogStep("picture ready");
+    VideoShow(VIDEO_NEITHER, VIDEO_EXACT, false);
+    if (!VideoAnswers())
+        return CannotDraw("The GPU has stopped");
+    LogStep("picture drawn");
     LogMachine();
     SavesInit(DATA_DIR);
     FindParts();
-    if (!SoundInit())
-        fprintf(stderr, "[sound] the DSP wouldn't start: no sound\n");
+    LogStep("saves and images looked for");
     UseLanguage();
+    LogStep("fonts read");
     PacingSetMode(g_ui.settings.unlimited ? PACING_UNLIMITED : PACING_REAL_TIME);
     hidSetRepeatParameters(20, 6);
+    ShowLoading();  /* (before the sound: the DSP is the one thing that could keep it waiting) */
+    LogStep("starting the sound");
+    LogStep(SoundInit() ? "sound ready" : "no sound: the DSP wouldn't start");
     aptHook(&hook, OnApt, NULL);
     OpenTitle(UI_STRINGS);
+    LogStep("title open");
     while (!g_quit && aptMainLoop()) {
         C3D_FrameSync();
         hidScanInput();
