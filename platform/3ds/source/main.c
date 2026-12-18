@@ -36,8 +36,9 @@ static bool g_playing;   /* a part is loaded and going; otherwise it's the title
 static bool g_menu;      /* a menu is open over it */
 static uint16 *g_title;  /* the title as a picture for the top screen, in the language */
 static bool g_title_new;
-static int g_toast;      /* frames left of the notice that time is waiting */
+static int g_toast;      /* frames left of the notice over the picture */
 static bool g_waiting;
+static UiString g_notice = UI_STRINGS;  /* what that notice says: time is waiting, or the question about moving on */
 static bool g_loaded;    /* something has been, since the last frame: not one to time */
 static UiButton g_pressed;
 
@@ -129,9 +130,10 @@ static bool HaveRoom(void) { return g_ui.settings.picture_on_top || PictureSize(
 
 /* What's on the top screen, to leave it alone while that's the same. */
 static void DrawTopScreen(bool picture, bool toast) {
-    enum { NEVER = -4, PICTURE = -3, PICTURE_TOAST = -2 };  /* or the part it names, or -1 */
+    enum { NEVER = -5, PICTURE = -4, PICTURE_ASKING = -3, PICTURE_TOAST = -2 };  /* or the part it names, or -1 */
     static int shown = NEVER;
-    const int now = !picture ? (g_playing ? RtPart() : -1) : toast ? PICTURE_TOAST : PICTURE;
+    const int with_toast = g_notice == UI_ASK_MOVE_ON ? PICTURE_ASKING : PICTURE_TOAST;
+    const int now = !picture ? (g_playing ? RtPart() : -1) : toast ? with_toast : PICTURE;
     Canvas *top = VideoCanvas(VIDEO_TOP);
     if (now == shown && !g_title_new)
         return;
@@ -142,7 +144,7 @@ static void DrawTopScreen(bool picture, bool toast) {
     else
         UiDrawTopScreen(top, g_title, now);
     if (toast && picture)
-        UiDrawToast(top, UI_HOLDING);
+        UiDrawToast(top, g_notice);
     VideoCanvasChanged(VIDEO_TOP);
 }
 
@@ -157,7 +159,7 @@ static void DrawScreens(void) {
     else
         UiDrawTouchScreen(touch, picture == VIDEO_BOTTOM, HaveRoom(), g_waiting, g_pressed);
     if (toast && picture == VIDEO_BOTTOM)
-        UiDrawToast(touch, UI_HOLDING);
+        UiDrawToast(touch, g_notice);
     VideoCanvasChanged(VIDEO_BOTTOM);
     DrawTopScreen(picture == VIDEO_TOP, toast);
 }
@@ -205,6 +207,7 @@ static void OpenTitle(UiString news) {
     g_playing = false;
     g_menu = true;
     g_waiting = false;
+    g_notice = UI_STRINGS;
     g_toast = 0;
     Pause(true);
     UiOpenTitle();
@@ -232,6 +235,7 @@ static bool Begin(int part, const void *state, size_t size) {
     }
     g_playing = true;
     g_waiting = false;
+    g_notice = UI_STRINGS;
     g_toast = 0;
     CloseMenu();
     return true;
@@ -468,8 +472,10 @@ static void GameFrame(void) {
         PartEnded();
         return;
     }
-    if (PacingIsHolding() != g_waiting) {
-        g_waiting = !g_waiting;
+    const UiString notice = PacingIsHolding() ? UI_HOLDING : PacingIsAsking() ? UI_ASK_MOVE_ON : UI_STRINGS;
+    if (notice != g_notice) {
+        g_notice = notice;
+        g_waiting = notice != UI_STRINGS;
         g_toast = g_waiting ? TOAST_FRAMES : 0;
         DrawScreens();
     } else if (g_toast && --g_toast == 0) {

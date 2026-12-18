@@ -9,6 +9,10 @@
  * part of this is specific to a scene. The clock still runs through cutscenes,
  * which stay in sync with their voices.
  *
+ * In both, a player with nothing left to do can move on early: START in their turn
+ * asks, and START again takes the clocks to one second before whatever is armed
+ * next. The broadcast has only music in the player's turns, so no voice is lost.
+ *
  * What this adds to the machine lives in WRAM so that save states and rewind
  * capture it. The rest is recomputed each frame.
  */
@@ -30,8 +34,16 @@ enum {
     /* START and SELECT move on: the game only reads START on its waiting screens, and never
      * SELECT. High byte of the pad word. */
     PAD_HIGH_MOVE_ON = 0x10 | 0x20,
+    PAD_MOVE_ON = PAD_HIGH_MOVE_ON << 8,
     HOLD_NOTICE_FRAMES = 60 * 20,
     HOLD_NOTICE_MS = 5000,
+    /* How long the question about moving on early stays open, and how soon an answer counts: a
+     * worn button's second contact isn't one. */
+    ASK_FRAMES = 60 * 5,
+    ASK_SETTLE_FRAMES = 20,
+    ASK_WAS_DOWN = 0x8000,
+    ASK_MS = 5000,
+    SECONDS_PER_HOUR = 3600,
     MAX_SCENES = 32,
     MAX_STRETCHES = 128,
 };
@@ -39,10 +51,12 @@ enum {
 static PacingMode g_mode;
 static bool g_holding;
 static int g_notice_frames;
+static int g_asking;  /* frames left to answer the question about moving on early */
 
 void PacingSetMode(PacingMode mode) { g_mode = mode; }
 PacingMode PacingGetMode(void) { return g_mode; }
 bool PacingIsHolding(void) { return g_holding; }
+bool PacingIsAsking(void) { return g_asking > 0; }
 
 /* True if the scene defines any actions for the player. Depends only on the ROM. */
 static bool SceneHasActions(int part, int scene) {
@@ -142,17 +156,25 @@ static int NextTimedSecond(const uint8 *ram) {
     return next;
 }
 
-/* An event's scene can run past the next event's time. Take the clocks back so the
- * player still gets to act before it fires. */
-static void TakeClocksBack(uint8 *ram, int seconds) {
-    int scene = (int16)WramRead16(ram, WRAM_SCENE_SECONDS) - seconds;
+/* Both clocks on by this many seconds, or back. An event's scene can run past the next event's
+ * time: taking them back lets the player still act before it fires. */
+static void MoveClocks(uint8 *ram, int seconds) {
+    int scene = (int16)WramRead16(ram, WRAM_SCENE_SECONDS) + seconds;
     ram[WRAM_SCENE_SECONDS] = (uint8)scene;
     ram[WRAM_SCENE_SECONDS + 1] = (uint8)(scene >> 8);
-    int total = ram[WRAM_MINUTE] * 60 + ram[WRAM_SECOND] - seconds;
-    if (total >= 0) {
+    int total = ram[WRAM_MINUTE] * 60 + ram[WRAM_SECOND] + seconds;
+    if (total >= 0 && total < SECONDS_PER_HOUR) {
         ram[WRAM_MINUTE] = (uint8)(total / 60);
         ram[WRAM_SECOND] = (uint8)(total % 60);
     }
+}
+
+/* The player has moved on from what's armed at this second of the scene: don't hold for it. */
+static void Release(uint8 *ram, int scene, int next) {
+    ram[WRAM_PVS_RELEASED_SCENE] = (uint8)scene;
+    ram[WRAM_PVS_RELEASED_SCENE + 1] = (uint8)(scene >> 8);
+    ram[WRAM_PVS_RELEASED_SECOND] = (uint8)next;
+    ram[WRAM_PVS_RELEASED_SECOND + 1] = (uint8)(next >> 8);
 }
 
 static void Log(const uint8 *ram, const char *what, int next) {
@@ -177,16 +199,13 @@ static bool ShouldHold(uint8 *ram) {
         WramRead16(ram, WRAM_PVS_RELEASED_SECOND) == next)
         return false;
     if (ram[WRAM_PAD1_PRESSED + 1] & PAD_HIGH_MOVE_ON) {
-        ram[WRAM_PVS_RELEASED_SCENE] = (uint8)scene;
-        ram[WRAM_PVS_RELEASED_SCENE + 1] = (uint8)(scene >> 8);
-        ram[WRAM_PVS_RELEASED_SECOND] = (uint8)next;
-        ram[WRAM_PVS_RELEASED_SECOND + 1] = (uint8)(next >> 8);
+        Release(ram, scene, next);
         Log(ram, "moved on", next);
         snes_osd_push("Moving on", 0);
         return false;
     }
     if (now >= next)
-        TakeClocksBack(ram, now - (next - 1));
+        MoveClocks(ram, next - 1 - now);
     if (!g_holding) {
         Log(ram, "holding", next);
         g_notice_frames = 0;
@@ -194,7 +213,47 @@ static bool ShouldHold(uint8 *ram) {
     return true;
 }
 
+/* The second of the scene the player could move on to now: what's armed next, if it's their turn
+ * and that's more than a second off and within the hour. -1 if there's nothing to skip. */
+static int EarlyTarget(const uint8 *ram) {
+    if (!PacingPlayersTurn(ram))
+        return -1;
+    const int next = NextTimedSecond(ram), now = (int16)WramRead16(ram, WRAM_SCENE_SECONDS);
+    if (next < 0 || now >= next - 1)
+        return -1;
+    if (ram[WRAM_MINUTE] * 60 + ram[WRAM_SECOND] + next - 1 - now >= SECONDS_PER_HOUR)
+        return -1;
+    return next;
+}
+
+/* START in the player's turn asks whether to move on; START again does. Any other button, or
+ * the turn ending, takes the question away. */
+static void MoveOnEarly(uint8 *ram) {
+    const uint16 kept = WramRead16(ram, WRAM_PVS_ASKING), pressed = WramRead16(ram, WRAM_PAD1_PRESSED);
+    const bool down = (pressed & PAD_MOVE_ON) != 0, press = down && !(kept & ASK_WAS_DOWN);
+    const int next = EarlyTarget(ram);
+    int asking = kept & ~ASK_WAS_DOWN;
+    if (next < 0 || (pressed & ~PAD_MOVE_ON)) {
+        asking = 0;
+    } else if (!press) {
+        asking -= asking > 0;
+    } else if (!asking) {
+        asking = ASK_FRAMES;
+        snes_osd_push("Move on to the next scene? START again: yes", ASK_MS);
+    } else if (asking <= ASK_FRAMES - ASK_SETTLE_FRAMES) {
+        asking = 0;
+        MoveClocks(ram, next - 1 - (int16)WramRead16(ram, WRAM_SCENE_SECONDS));
+        Release(ram, WramRead16(ram, WRAM_SCENE_NUMBER), next);
+        Log(ram, "moved on early", next);
+        snes_osd_push("Moving on", 0);
+    }
+    ram[WRAM_PVS_ASKING] = (uint8)asking;
+    ram[WRAM_PVS_ASKING + 1] = (uint8)(asking >> 8 | (down ? ASK_WAS_DOWN >> 8 : 0));
+    g_asking = asking;
+}
+
 bool PacingOnFrame(uint8 *ram) {
+    MoveOnEarly(ram);
     g_holding = ShouldHold(ram);
     if (g_holding && g_notice_frames-- <= 0) {
         snes_osd_push("Time stopped. START: move on", HOLD_NOTICE_MS);

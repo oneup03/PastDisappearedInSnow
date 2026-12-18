@@ -2,7 +2,7 @@
  *
  * usage: run <data dir> <part> <language> <frames> [--hash] [--dump <mm:ss:ff> <file>]... [--stats <file>]
  *            [--picture <dir>] [--press <seed>] [--looks <file>]
- *            [--sound <file>] [--states <frames>]
+ *            [--sound <file>] [--states <frames>] [--start <frame>]...
  *
  * --hash prints RtStateHash() at each whole minute of the game's clock. --dump saves the state the
  * first time the clock reads that, or the picture if the file is a .ppm. --stats writes a line a
@@ -10,7 +10,8 @@
  * --press presses buttons at random, to get to what no input never shows. --looks writes a line for
  * each frame that looks different from the last: compare two builds' to see if they draw the same.
  * --sound writes what's heard (host_sound.h). --states saves the machine every so many frames, loads
- * the part afresh and then the state, and sees that it goes on as it did without. */
+ * the part afresh and then the state, and sees that it goes on as it did without. --start presses
+ * START for four frames from that frame: twice in the player's turn moves on (src/pacing.c). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,7 @@
 #include "picture.h"
 #include "rt.h"
 
-enum { MAX_DUMPS = 96 };
+enum { MAX_DUMPS = 96, MAX_STARTS = 16, START_FRAMES = 4, PAD_START = 0x1000 };
 
 /* A button held for a few frames now and then: mostly A, the pad's directions and B. */
 static uint16 RandomPad(uint32 *seed) {
@@ -90,7 +91,7 @@ static bool Dump(const char *path) {
 int main(int argc, char **argv) {
     if (argc < 5) {
         fprintf(stderr, "usage: run <data dir> <part> <language> <frames> [--hash] [--dump mm:ss:ff file] [--stats file] "
-                        "[--picture dir] [--press seed] [--looks file] [--sound file] [--states frames]\n");
+                        "[--picture dir] [--press seed] [--looks file] [--sound file] [--states frames] [--start frame]...\n");
         return 2;
     }
     struct {
@@ -104,6 +105,7 @@ int main(int argc, char **argv) {
     bool sound = false;
     int states = 0, states_checked = 0, states_wrong = 0;
     uint32 seed = 0;
+    int starts[MAX_STARTS], start_count = 0;
     for (int i = 5; i < argc; i++) {
         if (strcmp(argv[i], "--hash") == 0) {
             hash = true;
@@ -117,6 +119,8 @@ int main(int argc, char **argv) {
             sound = HostSoundOpen(argv[++i]);
         } else if (strcmp(argv[i], "--states") == 0 && i + 1 < argc) {
             states = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--start") == 0 && i + 1 < argc && start_count < MAX_STARTS) {
+            starts[start_count++] = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--press") == 0 && i + 1 < argc) {
             seed = (uint32)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(argv[i], "--dump") == 0 && i + 2 < argc && dump_count < MAX_DUMPS) {
@@ -141,7 +145,11 @@ int main(int argc, char **argv) {
     for (int i = 0; i < frames; i++) {
         struct timespec before, after;
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &before);
-        RtRunFrame(seed ? RandomPad(&seed) : 0);
+        uint16 pad = seed ? RandomPad(&seed) : 0;
+        for (int s = 0; s < start_count; s++)
+            if (i >= starts[s] && i < starts[s] + START_FRAMES)
+                pad = PAD_START;
+        RtRunFrame(pad);
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &after);
         if (picture_dir)
             CheckPicture(picture_dir, i);

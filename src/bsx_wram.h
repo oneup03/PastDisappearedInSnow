@@ -54,6 +54,7 @@ enum {
     WRAM_PVS_RELEASED_SECOND = 0xFF02,
     WRAM_PVS_PART = 0xFF04,
     WRAM_PVS_DIRTY_ROWS = 0xFF06,
+    WRAM_PVS_ASKING = 0xFF08,  /* frames left to answer "move on?" in; top bit: START was down */
     WRAM_PVS_TEXT = 0xFF10,  /* a RunProgress for each text window */
 };
 

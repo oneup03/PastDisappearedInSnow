@@ -318,7 +318,7 @@ void UiDrawTouchScreen(Canvas *c, bool picture, bool room, bool waiting, UiButto
         CanvasTextCentred(c, 0, SCREEN_WIDTH, HALF + 4, "A / L / R: OK", kMuted);
     }
     StripButton(c, false, false, room, Text(UI_SCREEN), false, pressed == UI_BUTTON_SCREEN);
-    StripButton(c, false, true, room, waiting ? Text(UI_GO_ON) : "START", waiting, pressed == UI_BUTTON_START);
+    StripButton(c, false, true, room, Text(UI_GO_ON), waiting, pressed == UI_BUTTON_START);
     StripButton(c, true, false, room, Text(UI_MENU), false, pressed == UI_BUTTON_MENU);
     StripButton(c, true, true, room, Text(UI_GO_BACK), false, pressed == UI_BUTTON_BACK);
 }

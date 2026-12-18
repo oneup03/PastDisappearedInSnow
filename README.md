@@ -18,6 +18,8 @@ you want the audio.
 - Save states that work across parts, rewind, and resuming where you left off.
 - Two ways to play: **Real Time**, as it aired, or **Unlimited Time**, which stops the clock
   before each timed event until START moves on.
+- No waiting when there's nothing left to do: press START twice in your turn to move on to the
+  next scene.
 - The broadcast's voices and music from a recording, in sync with the game's clock, or just
   the game's own sounds.
 - Parts run on as acts of one story: the cast list that closed each broadcast only runs at
@@ -117,6 +119,10 @@ gamepad those buttons do other things.
 
 L brings the hand back to the middle of the picture, and R takes it to the commands. START
 moves on when Unlimited Time has stopped the clock, and leaves the screen at the end of a part.
+
+START also moves on early, in either way of playing. Press it in your turn and the game asks;
+press it again within five seconds and the clock goes straight to the next scene. Only the
+wait and its music are skipped: the broadcast's voices all come in the scenes themselves.
 
 | Does | Keyboard | Gamepad |
 |---|---|---|

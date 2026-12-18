@@ -44,14 +44,19 @@ press, and you can drag the hand along.
     SELECT                  put the picture on the other screen
     X or Y                  the menu: save, load, options
 
-Four buttons are always on the touch screen: SCREEN and START down the left,
-MENU and BACK down the right. BACK is B, and SCREEN is the same as SELECT.
+Four buttons are always on the touch screen: SCREEN and MOVE ON down the left,
+MENU and BACK down the right. MOVE ON is START, BACK is B, and SCREEN is the
+same as SELECT.
 
 With the picture on the top screen, touching the other one only moves the hand
 or picks out a choice. A, L or R presses.
 
 In Real Time the story goes as it did on the air, and doesn't wait for you. In
 Unlimited Time it waits before each event until you press START.
+
+Nothing left to do? Press START, or touch MOVE ON, in your turn. The game asks,
+and a second press within five seconds goes straight to the next scene. Only
+the wait is skipped.
 
 Where you are is kept when you leave, press HOME or close the lid, and every
 two minutes. There are three more places to save. They're in saves/, with the

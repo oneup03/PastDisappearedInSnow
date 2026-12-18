@@ -22,3 +22,6 @@ bool PacingPlayersTurn(const uint8 *ram);
 
 /* The answer PacingOnFrame gave for the current frame. */
 bool PacingIsHolding(void);
+
+/* Whether the player has been asked if they want to move on early, and hasn't answered yet. */
+bool PacingIsAsking(void);
