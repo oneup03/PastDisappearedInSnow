@@ -824,6 +824,12 @@ void RtRunFrame(uint16 pad) {
     }
     g_over = now - FIELD_CLOCKS;
     CloseBand(ROWS);
+    if (TitleIsCovering()) {
+        /* The game is checking the time, with the satellite's mascots: the screen stays dark. */
+        enum { FORCED_BLANK = 0x80 };  /* and no brightness */
+        for (int i = 0; i < g_band_count; i++)
+            g_bands[i].regs.inidisp = FORCED_BLANK;
+    }
     g_picture_changes |= (g_vram_changed ? RT_VRAM_CHANGED : 0u) | (g_cgram_changed ? RT_PALETTE_CHANGED : 0u);
     g_stats.instructions = c->instructions;
 }

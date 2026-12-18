@@ -4,8 +4,12 @@
 
 #include "types.h"
 
-/* A part's image has loaded. The session's first part gets a title screen that waits. */
+/* A part's image has loaded. The session's first part gets a title screen that waits. Any other
+ * start is kept dark until the game has checked the time. */
 void TitleOnImageLoaded(int part, bool first);
+
+/* Whether the game's picture is hidden while it checks the time: by the title, or by the dark. */
+bool TitleIsCovering(void);
 
 /* While the title waits: the clock holds, and START or a click carries on. */
 bool TitleIsWaiting(void);

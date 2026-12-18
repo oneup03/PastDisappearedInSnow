@@ -5,6 +5,9 @@
  * 1997 one: chunky pale-blue letters, dark outline, an italic line under it. In Japanese
  * it says what the original logo did, and Chinese says the same.
  *
+ * A part that starts without the title (a later part, or any part on the 3DS, which has its own
+ * title) checks the time too, with the satellite's mascots on the screen. That's kept dark.
+ *
  * Everything is drawn here from the port's own font, so there is no art to ship.
  */
 #include "title.h"
@@ -33,18 +36,24 @@ enum {
 };
 
 static bool g_waiting, g_covering, g_fading;
+static bool g_dark;  /* covering with nothing, not the title */
 static int g_fade, g_cover;
 static unsigned g_frame;
 
 void TitleOnImageLoaded(int part, bool first) {
     (void)part;
     g_waiting = first;
-    g_covering = g_fading = false;
+    g_covering = g_dark = !first;
+    g_fading = false;
     g_fade = g_cover = 0;
 }
 
 bool TitleIsWaiting(void) {
     return g_waiting;
+}
+
+bool TitleIsCovering(void) {
+    return g_covering;
 }
 
 void TitleCancel(void) {
@@ -75,7 +84,7 @@ void TitleOnFrame(uint8 *ram) {
         if (ram[WRAM_CLOCK_FLAGS] & CLOCK_MINUTE_ROLLED || g_cover > 0) {
             if (++g_cover >= COVER_FRAMES_AFTER_JOIN) {
                 g_covering = false;
-                g_fading = true;
+                g_fading = !g_dark;  /* the dark has nothing to fade */
                 g_fade = FADE_FRAMES;
             }
         }
@@ -90,6 +99,7 @@ void TitleOnFrame(uint8 *ram) {
     if (held_for >= FRAMES_HELD) {
         g_waiting = false;
         g_covering = true;
+        g_dark = false;
         g_cover = 0;
     }
 }
@@ -516,6 +526,11 @@ void TitlePublishField(uint8_t *field, unsigned number) {
     (void)number;
     if (!g_waiting && !g_covering && !g_fading)
         return;
+    if (g_covering && g_dark) {
+        for (int i = 0; i < GAME_WIDTH * GAME_HEIGHT; i++)
+            field[i * 4] = field[i * 4 + 1] = field[i * 4 + 2] = 0;
+        return;
+    }
     DrawOn(field, GAME_WIDTH, GAME_HEIGHT);
     g_frame++;
     DrawTitle(g_waiting && g_frame / BLINK_FRAMES % 2 == 0);
